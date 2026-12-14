@@ -1,11 +1,5 @@
-pandas
-numpy
 pyzmq
-matplotlib
-seaborn
-jupyter
-notebook
-python-binance
-networkx
-graphviz
-pandas-ta
+numpy
+pandas
+streamlit>=1.37
+plotly
