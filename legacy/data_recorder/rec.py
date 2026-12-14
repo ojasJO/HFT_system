@@ -6,7 +6,7 @@ from binance import AsyncClient, BinanceSocketManager
 
 SYMBOLS = ['btcusdt', 'ethusdt', 'solusdt', 'bnbusdt', 'xrpusdt', 'adausdt','drepbusd', 'oaxusdt', 'pntusdt', 'vthousdt']
 RECORD_DURATION_MINUTES = 10
-DATA_DIR = Path(__file__).parent / 'data'
+DATA_DIR = Path(__file__).resolve().parents[2] / 'data'  # repo-level data/, read by hftsim.feed
 
 async def main():
     print("--- HFT Data Recorder (Optimized) ---")
