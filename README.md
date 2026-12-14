@@ -96,21 +96,25 @@ Open http://localhost:8501. Logs are in `logs/`. `python run.py --help` for opti
 | `hft_latarb` | hft | When BTC moves ≥ 2 bp in 150 ms, trades the lagging alts with IOC orders, but only if β·move beats spread + fees. Exits on catch-up or after 0.8 s. | The most informed flow: about +6 bp markout at 1 s. |
 | `hft_statarb` | hft | Rolling 60 s OLS of log(alt) on log(BTC). Trades the z-score of the spread (in at \|z\| > 2, out at \|z\| < 0.3), hedged with BTC. | Slower, mean-reversion PnL. |
 
-## The ops console (dashboard)
-`dashboard/` is a Streamlit console. The left rail lists every machine in the simulated network.
-Each entry opens the kind of software that machine would really run. Everything runs on this laptop
-over loopback (`127.0.0.1`); each screen shows the simulated host it stands for (`colo-a`, `wan-b`,
-`client-1..3`) and the process id.
+## The console (dashboard)
+`dashboard/` is a Streamlit app. The left rail is a session list grouped by machine (`noc`, `colo-a`,
+`wan-b`, `client-1..3`). Opening a session shows the kind of software that machine really runs, so
+every screen looks different. Everything runs on this laptop over loopback (`127.0.0.1`).
 
-| group | screen | looks like | controls |
+| machine | session | looks like | how you control it |
 |---|---|---|---|
-| Operations | Status board | process table (host, pid, endpoint, state, activity, market-data age, last heartbeat), event log, market status, admin audit | - |
-| Infrastructure | Feed handler | session (file, position, replay clock, speed), output counters, per-channel counts, outbound message log | pause / resume, rewind, replay speed, inject a BTC gap (alts follow β× after their lag), clear adjustments |
-| | Relay link | link config, interface counters, hold / end-to-end latency, forward log, drop log | delay / jitter / packet loss, take the link down 2/5/10 s, flush queue |
-| | Exchange ops | instrument status, engine counters, gateway sessions, order book (our book vs the street), **engine log** (NEW → EXEC vs counterparty → STATE, street sweeps) | halt / resume, mass cancel, position limit, gateway latency per tier, session kill switch |
-| Client accounts | Broker app (retail, inst) | watchlist with the prices *the client received* through the relay, chart, account, positions with average price and unrealised P&L, working orders, order history | order ticket (market / limit), cancel all, close all, auto-trader on/off and settings |
-| HFT strategies | Strategy monitor | parameters, strategy state, risk, latency percentiles, per-instrument state as the process sees it, exec log, trade blotter | start / stop, flatten, pull quotes, parameters, manual hedge, kill switch |
-| Research desk | Market, Participants, Cost & toxicity, Infrastructure | post-trade analysis: lead-lag signal monitor, P&L attribution (edge / fees / luck), markouts, who-trades-with-whom, latency distributions | - |
+| noc | status page | network monitoring page: every service OK / WARNING / CRITICAL with status text, alert history, external commands | - |
+| colo-a | feedd | ssh + tmux: the feed daemon's console (session, channels, `pub.log`) and an admin shell | type `feedctl pause`, `speed 2`, `rewind`, `gap 20`, `clear` |
+| colo-a | match01 | Windows desktop app: market watch + depth, gateway sessions, order log (new / execution / state per order), time & sales, risk controls | toolbar (halt, resume, mass cancel), Risk Controls tab (position limit, gateway latency, kill switch) |
+| colo-a | hft_mm / hft_latarb / hft_statarb | the firm's engineering console: latency percentiles p50..p99.9 + tick-to-trade histogram, order flow counters, risk, strategy internals (quote ladder / lead-lag signal board / pairs z-gauges), order journal with per-stage timings and slippage, decision log | start, stop, flatten, pull orders, KILL, live parameters, manual IOC |
+| wan-b | relayd | ssh + tmux: `watch` over netem / link stats, forward and drop logs | type `tc qdisc change dev wan0 root netem delay 80ms 5ms loss 1%`, `ip link set wan0 down 5`, `relayctl flush` |
+| client-1/2 | retail_momo / retail_dips | broker web app: watchlist (prices as received through the relay), chart, positions, orders, order ticket, trading bot on/off + settings | ticket, cancel, exit all, bot settings |
+| client-3 | inst_twap | EMS desktop app: parent orders with progress and slippage vs arrival, child orders, market & positions | stop/start algos, algo settings, manual DMA order |
+| research | market, participants, cost & toxicity, infrastructure | post-trade analysis charts | - |
+
+The HFT numbers are measured by the agents themselves (`hftsim/agents/base.py`, `engineering()`):
+every order records the feed send time of the event that caused it, when the agent received that
+event, when it sent the order and when the first exec report came back.
 
 ### How the controls work (control bus)
 The console binds one extra PUB socket (`:5560`, `HFT_CTRL_PORT`). Every node connects to it and
@@ -123,8 +127,9 @@ one way, a node runs exactly the same whether or not a console is attached.
 Code layout:
 * `collector.py`: background thread with the ZMQ subscriptions, histories and the alert generator, plus the
   sending end of the control bus and the command log.
-* `views_nodes.py`: status board, feed handler, relay link monitor, exchange market operations.
-* `views_clients.py`: broker app (remote participants) and strategy monitor (HFT).
+* `skins.py`: one look per kind of software (terminal, monitoring page, desktop app, broker web app, engineering console).
+* `views_nodes.py`: status page, feed and relay terminals, exchange desktop app.
+* `views_clients.py`: broker web app, EMS, HFT engineering console.
 * `views_analytics.py`: the four research-desk screens.
 * `analytics.py`: pure maths (lead-lag cross-correlation, microprice, P&L attribution, staleness).
 * `ui.py`: the look (palette per node type, title bars, panels, key/value tables, log consoles, charts).

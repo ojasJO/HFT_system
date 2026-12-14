@@ -34,26 +34,27 @@ CSS = f"""
 [data-testid="stHorizontalBlock"] {{gap:0.6rem !important;}}
 div[data-stale="true"] {{opacity:1 !important; transition:none !important;}}
 html, body, p, div, span, label, button, input {{font-family:{SANS};}}
-[data-testid="stSidebar"] {{background:#070a10; border-right:1px solid {LINE}; min-width:235px !important;
-    max-width:235px !important;}}
+[data-testid="stSidebar"] {{background:#1e1e1e; border-right:1px solid #333; min-width:215px !important;
+    max-width:215px !important;}}
 [data-testid="stSidebarUserContent"] {{padding-top:0.8rem !important;}}
 [data-testid="stSidebar"] button {{justify-content:flex-start !important; border:none !important;
     background:transparent !important; padding:2px 10px !important; min-height:28px !important;}}
 [data-testid="stSidebar"] button > div {{justify-content:flex-start !important; width:100%;}}
-[data-testid="stSidebar"] button p {{font-size:13px !important; color:{TXT} !important;}}
-[data-testid="stSidebar"] button[kind="primary"] {{background:{LINE} !important;
-    box-shadow: inset 3px 0 0 {ACC};}}
-[data-testid="stSidebar"] button[kind="primary"] p {{color:{WHT} !important; font-weight:600;}}
+[data-testid="stSidebar"] button {{border-radius:0 !important; padding-left:22px !important; min-height:23px !important;}}
+[data-testid="stSidebar"] button p {{font:12.5px {MONO} !important; color:#c8c8c8 !important; white-space:nowrap;}}
+[data-testid="stSidebar"] [data-testid="stMarkdownContainer"] {{margin:0 !important;}}
+[data-testid="stSidebar"] button:hover {{background:#2a2d2e !important;}}
+[data-testid="stSidebar"] button[kind="primary"] {{background:#04395e !important;}}
+[data-testid="stSidebar"] button[kind="primary"] p {{color:#fff !important;}}
 [data-testid="stSidebar"] [data-testid="stVerticalBlock"] {{gap:0.05rem !important;}}
-.navh {{font-size:10px; letter-spacing:1.6px; color:{DIM}; margin:12px 0 3px 10px; text-transform:uppercase;}}
-.brand {{font-size:15px; font-weight:700; color:{WHT}; letter-spacing:.5px; padding:0 10px;}}
-.brand span {{color:{ACC};}}
+.navh {{font:12px {MONO}; color:#8c8c8c; margin:8px 0 1px 8px;}}
+.navh:before {{content:"v "; color:#6c6c6c;}}
+.brand {{font:11px "Segoe UI", sans-serif; color:#bbb; padding:0 8px 4px 8px; text-transform:uppercase; letter-spacing:.5px;}}
 .brandsub {{font-size:11px; color:{DIM}; padding:0 10px 4px 10px;}}
 
-.panel {{background:{PANEL}; border:1px solid {LINE}; border-radius:6px; overflow:hidden;
-    border-left:3px solid var(--c, {LINE});}}
+.panel {{background:{PANEL}; border:1px solid {LINE}; border-radius:0; overflow:hidden;}}
 .ph {{padding:5px 10px 3px 10px; display:flex; justify-content:space-between; align-items:baseline;}}
-.ph .t {{font-size:11px; letter-spacing:1.3px; text-transform:uppercase; color:var(--c, {TXT}); font-weight:600;}}
+.ph .t {{font-size:11.5px; color:#9aa3ad; font-weight:600;}}
 .ph .r {{font-size:11px; color:{DIM};}}
 .pb {{padding:2px 10px 7px 10px; font-size:12.5px; color:{TXT};}}
 table.t {{width:100%; border-collapse:collapse; font-size:12px; font-family:{MONO};}}
@@ -81,7 +82,7 @@ table.t .l {{text-align:left;}}
 .pill.warn {{background:rgba(250,204,21,.12); color:#facc15; border:1px solid rgba(250,204,21,.4);}}
 
 .kpis {{display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:8px;}}
-.kpi {{background:{PANEL}; border:1px solid {LINE}; border-radius:6px; padding:6px 10px;}}
+.kpi {{background:{PANEL}; border:1px solid {LINE}; border-radius:0; padding:6px 10px;}}
 .kpi .k {{font-size:10px; color:{DIM}; letter-spacing:1px; text-transform:uppercase;}}
 .kpi .v {{font-size:19px; font-family:{MONO}; color:{WHT}; line-height:1.3;}}
 .kpi .s {{font-size:11px; color:{DIM}; font-family:{MONO};}}

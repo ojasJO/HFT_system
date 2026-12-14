@@ -1,17 +1,17 @@
-"""HFTSIM ops console: Streamlit front end for the simulation.
+"""HFTSIM console: Streamlit front end for the simulation.
 
-Left rail = the network. Each entry opens the software that machine would really run:
-  OPERATIONS       status board: every process, host, pid, heartbeat, event log
-  INFRASTRUCTURE   feed handler, relay link monitor, exchange market operations
-  CLIENT ACCOUNTS  broker app of each remote (retail / institutional) participant
-  HFT STRATEGIES   strategy monitor of each colocated participant
-  RESEARCH DESK    post-trade analysis: market, participants, cost & toxicity, infrastructure
+The left rail is a session manager, grouped by machine. Opening a session shows the screen of the
+software that machine really runs (see views_nodes / views_clients):
 
-Every node console has live data plus a controls column that steers that node through the control
-bus (hftsim/control.py). Run:  python -m streamlit run dashboard/app.py   (run.py does it for you)
+  noc       ops status page            client-1/2  broker web app (retail)
+  colo-a    feed daemon terminal,      client-3    EMS (institution)
+            matching engine desktop,   research    post-trade analysis
+            HFT engineering consoles
+  wan-b     relay terminal
+
+Run:  python -m streamlit run dashboard/app.py   (run.py does it for you)
 """
 import sys
-from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -19,7 +19,7 @@ sys.path[:0] = [str(HERE.parent), str(HERE)]
 
 import streamlit as st
 
-st.set_page_config(page_title="HFTSIM ops console", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="hftsim", layout="wide", initial_sidebar_state="expanded")
 
 import collector
 import ui
@@ -36,17 +36,17 @@ SYMS = list(config.SYMBOLS)
 RETAIL = [n for n, cls in REGISTRY.items() if cls.kind != "hft"]
 HFT = [n for n, cls in REGISTRY.items() if cls.kind == "hft"]
 
-# label shown in the rail -> function that draws the page
-NAV = {
-    "Operations": {"overview": ("◎  Status board", vn.overview)},
-    "Infrastructure": {"feed": ("▤  Feed handler", vn.feed),
-              "relay": ("⇄  Relay link", vn.relay),
-              "exchange": ("⚖  Exchange ops", vn.exchange)},
-    "Client accounts (remote)": {n: (f"●  {n}", lambda n=n: vc.client(n)) for n in RETAIL},
-    "HFT strategies (colo)": {n: (f"◆  {n}", lambda n=n: vc.client(n)) for n in HFT},
-    "Research desk (post-trade)": {"market": ("▦  Market", None), "participants": ("▦  Participants", None),
-                 "cost": ("▦  Cost & toxicity", None), "infra": ("▦  Infrastructure", None)},
+# machine -> [(view key, label, draw function)]
+SESSIONS = {
+    "noc": [("overview", "status page", vn.overview)],
+    "colo-a": [("feed", "feedd", vn.feed), ("exchange", "match01", vn.exchange)]
+              + [(n, f"{n}", lambda n=n: vc.client(n)) for n in HFT],
+    "wan-b": [("relay", "relayd", vn.relay)],
 }
+for n in RETAIL:
+    SESSIONS.setdefault(vn.MACHINE.get(n, "client"), []).append((n, n, lambda n=n: vc.client(n)))
+SESSIONS["research"] = [("market", "market", None), ("participants", "participants", None),
+                        ("cost", "cost & toxicity", None), ("infra", "infrastructure", None)]
 ANALYSIS = {"market": va.market, "participants": va.participants, "cost": va.cost, "infra": va.infra}
 
 
@@ -54,42 +54,14 @@ def sidebar():
     if "view" not in st.session_state:
         st.session_state.view = "overview"
     with st.sidebar:
-        st.markdown('<div class="brand">HFT<span>SIM</span> · ops console</div>'
-                    f'<div class="brandsub">{len(RETAIL) + len(HFT) + 3} nodes · {vn.HOST}</div>',
-                    unsafe_allow_html=True)
-        for group, items in NAV.items():
-            st.markdown(f'<div class="navh">{group}</div>', unsafe_allow_html=True)
-            for key, (label, _) in items.items():
+        st.markdown('<div class="brand">sessions</div>', unsafe_allow_html=True)
+        for host, items in SESSIONS.items():
+            st.markdown(f'<div class="navh">{host}</div>', unsafe_allow_html=True)
+            for key, label, _ in items:
                 active = st.session_state.view == key
                 if st.button(label, key=f"nav_{key}", type="primary" if active else "secondary", width="stretch"):
                     st.session_state.view = key
                     st.rerun()
-
-
-@st.fragment(run_every=1.0)
-def status_strip():
-    """Thin live strip on every page: node health + prices, so nothing is ever more than a glance away."""
-    tel = C.latest_tel() or {}
-    s = C.status()
-    feed, relay, *_ = C.stats()
-    ex = tel.get("exchange") or {}
-    dots = []
-    for label, ok, col in (("feed", s.get("FEED") and not (feed or {}).get("paused"), ui.NODE_COL["feed"]),
-                           ("relay", s.get("RELAY") and not (relay or {}).get("outage_s"), ui.NODE_COL["relay"]),
-                           ("exchange", s.get("TEL") and not ex.get("halted"), ui.NODE_COL["exchange"])):
-        dots.append(f'<span style="color:{col}">{label}</span> <span class="{"up" if ok else "dn"}">●</span>')
-    opens = C.session_opens()
-    cells = []
-    for sym, x in (tel.get("symbols") or {}).items():
-        if x.get("mid"):
-            chg = (x["mid"] / opens.get(sym, x["mid"]) - 1) * 1e4
-            cells.append(f'<span class="dim">{sym[:-4]}</span> <span class="w">{ui.px(sym, x["mid"])}</span> '
-                         f'<span class="{ui.cls_sign(chg, .05)}">{chg:+.1f}bp</span>')
-    up = int(tel.get("uptime_s", 0))
-    st.markdown(f'<div class="mono" style="display:flex;justify-content:space-between;font-size:12px;'
-                f'padding:0 2px 2px 2px;border-bottom:1px solid {ui.LINE}"><span>{" &nbsp; ".join(dots)}</span>'
-                f'<span>{" &nbsp;·&nbsp; ".join(cells)}</span><span class="dim">up {up // 3600:02d}:{up // 60 % 60:02d}:'
-                f'{up % 60:02d} · {datetime.now().strftime("%H:%M:%S")}</span></div>', unsafe_allow_html=True)
 
 
 @st.fragment(run_every=1.0)
@@ -103,12 +75,11 @@ def analysis(key):
 
 
 sidebar()
-status_strip()
 view = st.session_state.view
-for items in NAV.values():
-    if view in items:
-        fn = items[view][1]
-        if fn is None:
-            analysis(view)
-        else:
-            fn()
+for items in SESSIONS.values():
+    for key, _, fn in items:
+        if key == view:
+            if fn is None:
+                analysis(view)
+            else:
+                fn()
