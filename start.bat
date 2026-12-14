@@ -1,0 +1,10 @@
+@echo off
+rem double click to start the whole simulation (creates the venv on first run)
+cd /d "%~dp0"
+if not exist .venv\Scripts\python.exe (
+    echo setting up python env, first time only...
+    py -3.11 -m venv .venv || py -m venv .venv
+    .venv\Scripts\python -m pip install -r requirements.txt
+)
+.venv\Scripts\python run.py %*
+pause

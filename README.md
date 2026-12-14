@@ -1,54 +1,160 @@
-# High-Frequency Trading (HFT) Simulation & Execution Engine
+# HFT market simulation
 
-A low-latency, multi-threaded Proof of Concept (PoC) built in Python for backtesting and simulating high-frequency trading (HFT) strategies on historical market data.
+A small but complete electronic market, built to show *why* speed matters. A feed server replays
+market data, a relay forwards it to remote clients over a simulated WAN link, an exchange matches
+orders, and two kinds of trading clients compete: slow **retail** clients and colocated
+**high-frequency** clients. A Streamlit dashboard shows what is happening and who is making money
+from whom.
 
-This project is a complete quantitative pipeline: it captures live websocket data, replays it with high chronological fidelity, and runs concurrent arbitrage strategies via a decoupled, message-passing architecture.
+Everything is plain Python + ZeroMQ, one process per component, so the parts can also run on
+different laptops.
 
-## Performance Metrics (PoC Benchmarks)
+```
+                      colocated (~0.4 ms)
+   data/*.csv  ──►  FEED :5555 ─────────────────────────┬──────────► HFT agents ──┐
+   (replayed)        │                                  │            (mm, latarb, │ orders
+                     │                                  ▼             statarb)    │ ~0.1 ms
+                     │                            EXCHANGE :5557 ◄────────────────┘
+                     ▼                            matching engine
+                   RELAY :5556  (+40 ms ± jitter,       ▲   │
+                     │          0.1 % packet loss)       │   └── TEL/FILL :5558 ──► DASHBOARD
+                     ▼                                   │
+                retail agents ───────────────────────────┘ orders ~30 ms
+                (momo, dips, twap)
 
-Since this is an HFT simulation, minimizing End-to-End (E2E) latency is the primary goal. 
-* **Tick-to-Signal E2E Latency:** [~2.50 ms] average (Server dispatch to Client strategy execution).
-* **Message Throughput:** Capable of processing [10,000+] ticks per second without queue degradation.
-* **Network Overhead (ZMQ):** Sub-millisecond serialization and transport via local PUB/SUB topology.
+   OPS CONSOLE ── control bus :5560 (PUB) ──► every node (pause, shock, outage, halt, kill, orders, ...)
+```
 
-## Architecture & Separation of Concerns
+## Quick start
 
-The system operates as a four-stage distributed pipeline. Each component runs as an isolated process to prevent I/O blocking and ensure high throughput, communicating exclusively via a ZeroMQ (ZMQ) backbone.
+```powershell
+py -3.11 -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python run.py          # generates data if missing, starts everything
+```
+Open http://localhost:8501. Logs are in `logs/`. `python run.py --help` for options
+(`--speed 2` replays twice as fast, `--only feed relay` starts a subset).
 
-| Component | Responsibility | Tech / Pattern |
-| :--- | :--- | :--- |
-| **Data Recorder** | Connects to crypto exchange APIs to capture live Trade and Level 1 Quote data. Saves to local CSV. | WebSockets, asyncio |
-| **Server** | The market simulator. Reads data files, sorts by origin timestamp, and broadcasts events as if happening live. | ZMQ PUB, Chronological Replay |
-| **Relay Node** | Message forwarder. Subscribes to the server and re-publishes to clients, preventing server overload. | ZMQ SUB/PUB Forwarder |
-| **Client Engine** | Ingests the data feed, evaluates multi-factor strategy logic, tracks inventory, and updates the GUI. | Threading, Queue, Tkinter |
+## The components
 
-## Core Systems
+| file | what it does |
+|---|---|
+| `hftsim/datagen.py` | Generates a synthetic market (BTC, ETH, SOL, BNB) with structure a fast trader can exploit (see below). Same CSV format as `legacy/data_recorder/rec.py`, so real Binance recordings work too. |
+| `hftsim/feed.py` | Replays the CSVs in time order at real speed (or `--speed x`), stamps each message with a global sequence number and a send timestamp `tf`, publishes on :5555. |
+| `hftsim/relay.py` | Subscribes to the feed and republishes on :5556 after a delay of 40 ± 15 ms with 0.1 % drops. This is the WAN hop retail clients sit behind. The link is FIFO (jitter bunches messages, never reorders them), so seq gaps = dropped messages. |
+| `hftsim/exchange.py` | Order gateway, matching engine, clearing and telemetry (details below). |
+| `hftsim/control.py` | The control bus: how the console sends commands to every node, and how nodes acknowledge them. |
+| `hftsim/agents/base.py` | Everything a client needs: market data subscription (feed or relay, depending on tier), order entry over a DEALER socket, order/position tracking from exec reports, heartbeats. |
+| `hftsim/agents/retail.py`, `hft.py` | The six strategies. |
+| `dashboard/` | The Streamlit ops console (see below). `mock_pub.py` fakes the market for UI work. |
+| `run.py` | Starts every component as its own process. |
 
-### The Data Flow
+### The synthetic market
+* BTC follows a random walk with occasional jumps. It is the leader.
+* Each alt = β · BTC(t − lag) + a mean-reverting (Ornstein–Uhlenbeck) spread. ETH lags by 250 ms,
+  SOL by 400 ms, BNB by 150 ms.
+  * The **lag** is the latency-arbitrage opportunity: once BTC jumps, you know where ETH is going.
+  * The **mean-reverting spread** is the statistical-arbitrage opportunity.
+* Quotes are conflated (only sent when the mid moves ≥ 0.25 bp, plus heartbeats), and trades
+  arrive as a Poisson process at the bid/ask.
 
-    Historical CSVs 
-          ↓
-    [ Market Server ] --(ZMQ PUB)--> [ Relay Node ] --(ZMQ PUB)--> [ Client Thread: Ingestion ]
-                                                                          ↓ (Thread-Safe Queue)
-                                                                   [ Client Thread: Strategy Engine ]
-                                                                          ↓ (Execution & Stats)
-                                                                   [ Main Thread: Tkinter UI ]
+### The exchange
+* **Gateway latency.** On LOGIN an agent says whether it is `hft` or `retail`. The exchange delays
+  every incoming order and every outgoing report by that tier's one-way latency (0.1 ms vs 30 ms).
+  Like TCP, a link never reorders messages, so a cancel can't overtake its own order.
+* **Matching.** Each symbol has an internal limit order book with price-time priority. The outside
+  market (the replayed feed BBO) is treated as extra liquidity. A marketable order takes whichever
+  is better, the internal book or the outside quote. Outside size is used up until the next quote
+  arrives. Self-trades are prevented.
+* **Outside flow.** When the outside market quotes or trades *through* a resting internal order,
+  that order is filled at its own limit price against counterparty `EXT`. This is how stale orders
+  get picked off.
+* **Clearing.**
+  * Cash, positions, taker fee 1 bp, maker rebate 0.2 bp.
+  * PnL is marked to the feed mid.
+  * A per-symbol position limit is enforced (REJ).
+* **Markouts.** For every fill the exchange records where the mid is 100 ms / 1 s / 5 s / 30 s
+  later. If the price keeps moving your way after you trade, your flow is *informed* (toxic for
+  whoever traded with you). If it moves against you, you were *picked off* (adverse selection).
+* **Latency breakdown.** Each order carries three timestamps:
+  * `trig`: the feed send time of the tick that caused the order;
+  * `rx`: when the agent received that tick;
+  * `tx`: when the agent sent the order.
 
-### Trading Strategies
-The engine concurrently evaluates multiple independent strategies:
-1.  **Latency Arbitrage:** Exploits micro-structural delays between trade prints and limit order book quotes. Tracks price dislocations in O(1) time.
-2.  **Statistical Arbitrage (Pairs Trading):** Monitors cointegrated assets (e.g., BTC/ETH). Uses rolling standard deviations to calculate real-time Z-scores, buying/selling the spread upon mean reversion triggers.
+  From these the exchange splits **tick-to-trade** into market-data latency, think time and
+  order-path latency.
+* **Telemetry.** A full snapshot (`TEL`) every 0.5 s and one `FILL` message per trade, published
+  on :5558.
 
-### State Management & Tracking
-Instead of heavy database lookups, the execution client relies on high-performance Python data structures:
-* `collections.defaultdict`: For O(1) state tracking of real-time bids/asks across symbols.
-* `collections.deque`: For O(1) append/pop operations on rolling historical data (PnL charts, Latency tracking).
-* `queue.Queue`: For thread-safe, lock-free data passing between the ZMQ ingestion thread and the strategy execution engine.
+### The agents
+| agent | tier | idea | what you should see |
+|---|---|---|---|
+| `retail_momo` | retail | Sees a move over the last 2 s, chases it with a market order, holds 5–30 s. | Noise flow; pays the spread and fees. |
+| `retail_dips` | retail | Rests limit orders 3 bp either side of mid and only refreshes every 8 s. | Gets filled exactly when the market runs through its stale orders: negative short-term markouts. |
+| `inst_twap` | retail | Works $200k parent orders in 30 slices over 2 min. Measures implementation shortfall against the arrival price. | Steady flow that the market maker earns spread on. |
+| `hft_mm` | hft | Market maker. Quotes inside the outside spread, skews quotes against its inventory, and pulls alt quotes for 0.5 s when BTC jumps (toxicity guard). | Huge order and cancel counts, small positive markout per fill on large volume. |
+| `hft_latarb` | hft | When BTC moves ≥ 2 bp in 150 ms, trades the lagging alts with IOC orders, but only if β·move beats spread + fees. Exits on catch-up or after 0.8 s. | The most informed flow: about +6 bp markout at 1 s. |
+| `hft_statarb` | hft | Rolling 60 s OLS of log(alt) on log(BTC). Trades the z-score of the spread (in at \|z\| > 2, out at \|z\| < 0.3), hedged with BTC. | Slower, mean-reversion PnL. |
 
-## Technology Stack
+## The ops console (dashboard)
+`dashboard/` is a Streamlit console. The left rail lists every machine in the simulated network.
+Each entry opens the kind of software that machine would really run. Everything runs on this laptop
+over loopback (`127.0.0.1`); each screen shows the simulated host it stands for (`colo-a`, `wan-b`,
+`client-1..3`) and the process id.
 
-* **Core:** Python 3.10+
-* **Networking:** ZeroMQ (pyzmq) (High-throughput IPC)
-* **Data Analysis:** Pandas, NumPy (Vectorized rolling calculations)
-* **Visualization:** Matplotlib, Tkinter (Real-time threaded UI updates)
+| group | screen | looks like | controls |
+|---|---|---|---|
+| Operations | Status board | process table (host, pid, endpoint, state, activity, market-data age, last heartbeat), event log, market status, admin audit | - |
+| Infrastructure | Feed handler | session (file, position, replay clock, speed), output counters, per-channel counts, outbound message log | pause / resume, rewind, replay speed, inject a BTC gap (alts follow β× after their lag), clear adjustments |
+| | Relay link | link config, interface counters, hold / end-to-end latency, forward log, drop log | delay / jitter / packet loss, take the link down 2/5/10 s, flush queue |
+| | Exchange ops | instrument status, engine counters, gateway sessions, order book (our book vs the street), **engine log** (NEW → EXEC vs counterparty → STATE, street sweeps) | halt / resume, mass cancel, position limit, gateway latency per tier, session kill switch |
+| Client accounts | Broker app (retail, inst) | watchlist with the prices *the client received* through the relay, chart, account, positions with average price and unrealised P&L, working orders, order history | order ticket (market / limit), cancel all, close all, auto-trader on/off and settings |
+| HFT strategies | Strategy monitor | parameters, strategy state, risk, latency percentiles, per-instrument state as the process sees it, exec log, trade blotter | start / stop, flatten, pull quotes, parameters, manual hedge, kill switch |
+| Research desk | Market, Participants, Cost & toxicity, Infrastructure | post-trade analysis: lead-lag signal monitor, P&L attribution (edge / fees / luck), markouts, who-trades-with-whom, latency distributions | - |
 
+### How the controls work (control bus)
+The console binds one extra PUB socket (`:5560`, `HFT_CTRL_PORT`). Every node connects to it and
+subscribes to `CTL.<its name>` and `CTL.ALL` (`hftsim/control.py`). A command is a small JSON dict
+`{"id", "cmd", "args"}`. Nodes never reply on that socket. Instead they echo the id and a short message
+of the last command they applied inside the status they already publish (feed/relay `STAT`, exchange
+`TEL`, agent heartbeats). That is how the command log shows "✓ applied". Because the bus only goes
+one way, a node runs exactly the same whether or not a console is attached.
+
+Code layout:
+* `collector.py`: background thread with the ZMQ subscriptions, histories and the alert generator, plus the
+  sending end of the control bus and the command log.
+* `views_nodes.py`: status board, feed handler, relay link monitor, exchange market operations.
+* `views_clients.py`: broker app (remote participants) and strategy monitor (HFT).
+* `views_analytics.py`: the four research-desk screens.
+* `analytics.py`: pure maths (lead-lag cross-correlation, microprice, P&L attribution, staleness).
+* `ui.py`: the look (palette per node type, title bars, panels, key/value tables, log consoles, charts).
+* `app.py`: the left rail and page routing.
+
+## Running across laptops
+By default every server listens on loopback only. To spread the nodes over several machines, set
+`HFT_BIND=0.0.0.0` on the machines that serve, and point the others at them (`hftsim/config.py`):
+```powershell
+# laptop A: feed + exchange (+ HFT agents, they are "colocated")
+$env:HFT_BIND="0.0.0.0"; $env:HFT_CTRL_HOST="<console laptop ip>"
+.venv\Scripts\python -m hftsim.feed --loop
+.venv\Scripts\python -m hftsim.exchange
+.venv\Scripts\python -m hftsim.agents hft_mm
+# laptop B: relay + retail agents
+$env:HFT_BIND="0.0.0.0"; $env:HFT_FEED_HOST="<laptop A ip>"; $env:HFT_EXCH_HOST="<laptop A ip>"
+$env:HFT_CTRL_HOST="<console laptop ip>"
+.venv\Scripts\python -m hftsim.relay
+.venv\Scripts\python -m hftsim.agents retail_momo
+```
+Latencies are computed from timestamps taken on different processes, so clocks must agree. On one
+machine that is automatic. Across machines, sync them with NTP first. Note that on Windows +
+Python 3.11, `time.time_ns()` only ticks every ~1 ms, so `wire.now_ns()` uses
+`GetSystemTimePreciseAsFileTime` instead.
+
+## Real data
+`legacy/data_recorder/rec.py` records live Binance trades and top-of-book quotes into
+`data/trades.csv` / `data/quotes.csv` (needs `python-binance`). The feed replays them the same way.
+
+## Legacy
+`legacy/` holds the first version of this project: Tkinter terminals with voting strategies
+(latency arb, pairs, Dijkstra / DTW / online-SGD signals). The ideas carried over. That version
+had no exchange, so its "trades" were never really executed against anyone.
