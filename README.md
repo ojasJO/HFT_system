@@ -22,7 +22,7 @@ different laptops.
                 retail agents ───────────────────────────┘ orders ~30 ms
                 (momo, dips, twap)
 
-   OPS CONSOLE ── control bus :5560 (PUB) ──► every node (pause, shock, outage, halt, kill, orders, ...)
+   CONSOLES ──► :5560 ctlbus :5561 ──► every node (pause, shock, outage, halt, kill, orders, ...)
 ```
 
 ## Quick start
@@ -32,8 +32,9 @@ py -3.11 -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 .venv\Scripts\python run.py          # generates data if missing, starts everything
 ```
-Open http://localhost:8501. Logs are in `logs/`. `python run.py --help` for options
-(`--speed 2` replays twice as fast, `--only feed relay` starts a subset).
+It opens one browser tab per machine (ports 8501-8511, see below). Logs are in `logs/`.
+`python run.py --help` for options (`--speed 2` replays twice as fast, `--all-in-one` gives a single
+console with a session list instead, `--only ctlbus feed ui-feed` starts a subset).
 
 ## The components
 
@@ -97,29 +98,35 @@ Open http://localhost:8501. Logs are in `logs/`. `python run.py --help` for opti
 | `hft_statarb` | hft | Rolling 60 s OLS of log(alt) on log(BTC). Trades the z-score of the spread (in at \|z\| > 2, out at \|z\| < 0.3), hedged with BTC. | Slower, mean-reversion PnL. |
 
 ## The console (dashboard)
-`dashboard/` is a Streamlit app. The left rail is a session list grouped by machine (`noc`, `colo-a`,
-`wan-b`, `client-1..3`). Opening a session shows the kind of software that machine really runs, so
-every screen looks different. Everything runs on this laptop over loopback (`127.0.0.1`).
+`dashboard/` is a Streamlit app. Every machine of the network gets its **own console process**
+(`HFT_CONSOLE=<node>`, its own port), which shows only that machine's screen, the kind of software it
+really runs. `run.py` starts them all and opens each in its own browser tab, so the tabs behave like the
+screens of separate computers: they don't share a session, don't slow each other down, and each one
+only subscribes to the data that machine can see (the feed box reads its own status, a retail client
+reads prices through the relay, the HFT boxes read the exchange). Everything runs on this laptop over
+loopback (`127.0.0.1`); see "Running across laptops" to split it for real.
 
-| machine | session | looks like | how you control it |
-|---|---|---|---|
-| noc | status page | network monitoring page: every service OK / WARNING / CRITICAL with status text, alert history, external commands | - |
-| colo-a | feedd | ssh + tmux: the feed daemon's console (session, channels, `pub.log`) and an admin shell | type `feedctl pause`, `speed 2`, `rewind`, `gap 20`, `clear` |
-| colo-a | match01 | Windows desktop app: market watch + depth, gateway sessions, order log (new / execution / state per order), time & sales, risk controls | toolbar (halt, resume, mass cancel), Risk Controls tab (position limit, gateway latency, kill switch) |
-| colo-a | hft_mm / hft_latarb / hft_statarb | the firm's engineering console: latency percentiles p50..p99.9 + tick-to-trade histogram, order flow counters, risk, strategy internals (quote ladder / lead-lag signal board / pairs z-gauges), order journal with per-stage timings and slippage, decision log | start, stop, flatten, pull orders, KILL, live parameters, manual IOC |
-| wan-b | relayd | ssh + tmux: `watch` over netem / link stats, forward and drop logs | type `tc qdisc change dev wan0 root netem delay 80ms 5ms loss 1%`, `ip link set wan0 down 5`, `relayctl flush` |
-| client-1/2 | retail_momo / retail_dips | broker web app: watchlist (prices as received through the relay), chart, positions, orders, order ticket, trading bot on/off + settings | ticket, cancel, exit all, bot settings |
-| client-3 | inst_twap | EMS desktop app: parent orders with progress and slippage vs arrival, child orders, market & positions | stop/start algos, algo settings, manual DMA order |
-| research | market, participants, cost & toxicity, infrastructure | post-trade analysis charts | - |
+| port | machine | session | looks like | how you control it |
+|---|---|---|---|---|
+| 8501 | noc | status page | network monitoring page: every service OK / WARNING / CRITICAL with status text, alert history, external commands | - |
+| 8502 | colo-a | feedd | ssh + tmux: the feed daemon's console (session, channels, `pub.log`) and an admin shell | type `feedctl pause`, `speed 2`, `rewind`, `gap 20`, `clear` |
+| 8504 | colo-a | match01 | Windows desktop app: market watch + depth, gateway sessions, order log (new / execution / state per order), time & sales, risk controls | toolbar (halt, resume, mass cancel), Risk Controls tab (position limit, gateway latency, kill switch) |
+| 8505-8507 | colo-a | hft_mm / hft_latarb / hft_statarb | the firm's engineering console: latency percentiles p50..p99.9 + tick-to-trade histogram, order flow counters, risk, strategy internals (quote ladder / lead-lag signal board / pairs z-gauges), order journal with per-stage timings and slippage, decision log | start, stop, flatten, pull orders, KILL, live parameters, manual IOC |
+| 8503 | wan-b | relayd | ssh + tmux: `watch` over netem / link stats, forward and drop logs | type `tc qdisc change dev wan0 root netem delay 80ms 5ms loss 1%`, `ip link set wan0 down 5`, `relayctl flush` |
+| 8508, 8509 | client-1/2 | retail_momo / retail_dips | broker web app: watchlist (prices as received through the relay), chart, positions, orders, order ticket, trading bot on/off + settings | ticket, cancel, exit all, bot settings |
+| 8510 | client-3 | inst_twap | EMS desktop app: parent orders with progress and slippage vs arrival, child orders, market & positions | stop/start algos, algo settings, manual DMA order |
+| 8511 | research | market, participants, cost & toxicity, infrastructure | post-trade analysis charts | - |
 
 The HFT numbers are measured by the agents themselves (`hftsim/agents/base.py`, `engineering()`):
 every order records the feed send time of the event that caused it, when the agent received that
 event, when it sent the order and when the first exec report came back.
 
 ### How the controls work (control bus)
-The console binds one extra PUB socket (`:5560`, `HFT_CTRL_PORT`). Every node connects to it and
-subscribes to `CTL.<its name>` and `CTL.ALL` (`hftsim/control.py`). A command is a small JSON dict
-`{"id", "cmd", "args"}`. Nodes never reply on that socket. Instead they echo the id and a short message
+A tiny broker (`hftsim/ctlbus.py`, a ZMQ XSUB/XPUB proxy) sits in the middle so any number of
+consoles can steer any node: consoles publish into `:5560` (`HFT_CTRL_PORT`), nodes subscribe on
+`:5561` to `CTL.<its name>` and `CTL.ALL` (`hftsim/control.py`). A command is a small JSON dict
+`{"id", "cmd", "args", "t", "by"}`; the id is a microsecond timestamp, unique across consoles. Every
+console also listens to the bus, so the noc page lists commands typed on any machine. Nodes never reply on that socket. Instead they echo the id and a short message
 of the last command they applied inside the status they already publish (feed/relay `STAT`, exchange
 `TEL`, agent heartbeats). That is how the command log shows "✓ applied". Because the bus only goes
 one way, a node runs exactly the same whether or not a console is attached.
@@ -133,22 +140,25 @@ Code layout:
 * `views_analytics.py`: the four research-desk screens.
 * `analytics.py`: pure maths (lead-lag cross-correlation, microprice, P&L attribution, staleness).
 * `ui.py`: the look (palette per node type, title bars, panels, key/value tables, log consoles, charts).
-* `app.py`: the left rail and page routing.
+* `app.py`: single-node mode (`HFT_CONSOLE`) or the all-in-one session list, and page routing.
 
 ## Running across laptops
 By default every server listens on loopback only. To spread the nodes over several machines, set
 `HFT_BIND=0.0.0.0` on the machines that serve, and point the others at them (`hftsim/config.py`):
 ```powershell
 # laptop A: feed + exchange (+ HFT agents, they are "colocated")
-$env:HFT_BIND="0.0.0.0"; $env:HFT_CTRL_HOST="<console laptop ip>"
+$env:HFT_BIND="0.0.0.0"; $env:HFT_CTRL_HOST="<laptop A ip>"
+.venv\Scripts\python -m hftsim.ctlbus
 .venv\Scripts\python -m hftsim.feed --loop
 .venv\Scripts\python -m hftsim.exchange
 .venv\Scripts\python -m hftsim.agents hft_mm
 # laptop B: relay + retail agents
 $env:HFT_BIND="0.0.0.0"; $env:HFT_FEED_HOST="<laptop A ip>"; $env:HFT_EXCH_HOST="<laptop A ip>"
-$env:HFT_CTRL_HOST="<console laptop ip>"
+$env:HFT_CTRL_HOST="<laptop A ip>"
 .venv\Scripts\python -m hftsim.relay
 .venv\Scripts\python -m hftsim.agents retail_momo
+# each laptop runs the console of the node(s) it hosts, e.g. on laptop B:
+$env:HFT_CONSOLE="relay"; .venv\Scripts\python -m streamlit run dashboard/app.py --server.port 8503
 ```
 Latencies are computed from timestamps taken on different processes, so clocks must agree. On one
 machine that is automatic. Across machines, sync them with NTP first. Note that on Windows +

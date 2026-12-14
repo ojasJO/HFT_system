@@ -99,6 +99,8 @@ DESK = """
 [data-testid="stMain"] input {color:#000 !important; background:#fff !important; font:12px "Segoe UI", Tahoma, sans-serif !important;}
 [data-testid="stMain"] div[data-baseweb="select"] * {color:#000 !important;}
 [data-testid="stMain"] div[data-baseweb="select"] div {background-color:#fff !important;}
+[data-testid="stMain"] [data-testid="stSelectbox"] div {background-color:#fff !important; color:#000 !important;}
+[data-testid="stMain"] [data-testid="stSelectbox"] svg {fill:#000 !important; color:#000 !important;}
 [data-testid="stMain"] [data-testid="stNumberInputStepUp"], [data-testid="stMain"] [data-testid="stNumberInputStepDown"]
     {background:#e8e8e8 !important; color:#000 !important;}
 [data-testid="stMain"] div[role="radiogroup"] {gap:0 !important;}
@@ -147,6 +149,8 @@ WEB = """
 [data-testid="stMain"] input {color:#333 !important; background:#fff !important;}
 [data-testid="stMain"] div[data-baseweb="select"] * {color:#333 !important;}
 [data-testid="stMain"] div[data-baseweb="select"] div {background-color:#fff !important;}
+[data-testid="stMain"] [data-testid="stSelectbox"] div {background-color:#fff !important; color:#333 !important;}
+[data-testid="stMain"] [data-testid="stSelectbox"] svg {fill:#333 !important; color:#333 !important;}
 [data-testid="stMain"] [data-testid="stNumberInputStepUp"], [data-testid="stMain"] [data-testid="stNumberInputStepDown"]
     {background:#f5f5f5 !important; color:#333 !important;}
 [data-testid="stMain"] .stButton button {background:#fff !important; color:#444 !important; border:1px solid #ddd !important;

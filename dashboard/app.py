@@ -9,8 +9,13 @@ software that machine really runs (see views_nodes / views_clients):
             HFT engineering consoles
   wan-b     relay terminal
 
-Run:  python -m streamlit run dashboard/app.py   (run.py does it for you)
+Two ways to run it (run.py does this for you):
+  one console per node    HFT_CONSOLE=feed streamlit run dashboard/app.py   -> only that node's screen,
+                          no session list, like the screen of that one machine (run.py starts all of
+                          them, each on its own port, and opens each in its own browser tab)
+  all-in-one              HFT_CONSOLE unset -> session list on the left, any screen in one tab
 """
+import os
 import sys
 from pathlib import Path
 
@@ -19,7 +24,9 @@ sys.path[:0] = [str(HERE.parent), str(HERE)]
 
 import streamlit as st
 
-st.set_page_config(page_title="hftsim", layout="wide", initial_sidebar_state="expanded")
+CONSOLE = os.environ.get("HFT_CONSOLE", "")          # "" = all-in-one console with the session list
+st.set_page_config(page_title=f"{CONSOLE} - hftsim" if CONSOLE else "hftsim", layout="wide",
+                   initial_sidebar_state="collapsed" if CONSOLE else "expanded")
 
 import collector
 import ui
@@ -73,6 +80,29 @@ def analysis(key):
         return
     ANALYSIS[key](tel)
 
+
+def single(node):
+    """This process is the console of one machine: draw only that node's screen."""
+    st.markdown('<style>[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"], '
+                '[data-testid="stExpandSidebarButton"] {display:none !important;}</style>', unsafe_allow_html=True)
+    if node == "research":
+        names = {"market": "Market", "participants": "Participants", "cost": "Cost & toxicity", "infra": "Infrastructure"}
+        key = st.radio("screen", list(names), horizontal=True, format_func=names.get, key="research_tab",
+                       label_visibility="collapsed")
+        analysis(key)
+        return
+    for items in SESSIONS.values():
+        for key, _, fn in items:
+            if key == node and fn is not None:
+                return fn()
+    if node == "noc":
+        return vn.overview()
+    st.error(f"unknown console '{node}'")
+
+
+if CONSOLE:
+    single(CONSOLE)
+    st.stop()
 
 sidebar()
 view = st.session_state.view

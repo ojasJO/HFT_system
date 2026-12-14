@@ -269,10 +269,8 @@ def ems_controls(name):
         send(name, "order", s=sym, side=side[0], notional=notional, type="MKT")
 
 
-def ems(name):
-    skins.use("desk")
-    desk_chrome(f"FlowEMS 7  -  {name.upper()} [{MACHINE.get(name)}]  -  Execution Management",
-                ["File", "Orders", "Algos", "Blotter", "Window", "Help"])
+@st.fragment
+def ems_toolbar(name):
     b = st.columns([0.8, 0.8, 0.8, 0.9, 5])
     if b[0].button("Stop Algos", key=f"{name}_pause"):
         send(name, "pause")
@@ -282,6 +280,13 @@ def ems(name):
         send(name, "cancel_all")
     if b[3].button("Flatten Book", key=f"{name}_flat"):
         send(name, "flatten")
+
+
+def ems(name):
+    skins.use("desk")
+    desk_chrome(f"FlowEMS 7  -  {name.upper()} [{MACHINE.get(name)}]  -  Execution Management",
+                ["File", "Orders", "Algos", "Blotter", "Window", "Help"])
+    ems_toolbar(name)
     main, side = st.columns([4.2, 1])
     with main:
         ems_live(name)
@@ -590,8 +595,8 @@ def quant_audit(name):
     st.html(qpane("operator audit", f'<div class="qlog" style="height:200px; white-space:pre-wrap">{chr(10).join(lines) or "-"}</div>'))
 
 
-def quant(name):
-    skins.use("quant")
+@st.fragment
+def quant_toolbar(name):
     b = st.columns([0.6, 0.6, 0.7, 0.8, 0.6, 0.7, 5])
     if b[0].button("start", key=f"{name}_resume"):
         send(name, "resume")
@@ -605,6 +610,11 @@ def quant(name):
         send("exchange", "kill", agent=name)
     if b[5].button("release", key=f"{name}_unkill"):
         send("exchange", "unkill", agent=name)
+
+
+def quant(name):
+    skins.use("quant")
+    quant_toolbar(name)
     main, side = st.columns([5.2, 1])
     with main:
         quant_live(name)

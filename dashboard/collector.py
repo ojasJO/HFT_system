@@ -1,14 +1,17 @@
-"""Background ZMQ collector for the terminal.
+"""Background ZMQ collector for the console.
 
-One daemon thread subscribes to the exchange (TEL snapshots + FILL prints), the feed (colocated path)
-and the relay (remote path), and keeps bounded histories. Streamlit reruns read copies through the
+One daemon thread subscribes to what this console's machine can see and keeps bounded histories.
+A console runs for one node (env HFT_CONSOLE, set by run.py) and only subscribes to the streams that
+node's screen needs, e.g. the feed box only reads its own status, a retail client reads prices
+through the relay; the noc / research / all-in-one consoles read everything. Streamlit reruns read copies through the
 accessors, so the UI never blocks on the network. Also turns raw data into an ALERT feed
 (BTC jumps, block trades, quote pulls, risk rejects, relay packet loss, ...).
 
-It also owns the sending end of the control bus (see hftsim/control.py): `send(target, cmd, **args)`
-publishes an operator command, and `commands()` lists what was sent with the node's acknowledgement.
+It also talks to the control bus (see hftsim/control.py): `send(target, cmd, **args)` publishes an
+operator command, and `commands()` lists recent commands from any console with the node's reply.
 """
 import json
+import os
 import sys
 import threading
 import time
@@ -26,9 +29,30 @@ QUOTE_WINDOW_S = 300.0      # bid/ask history kept per symbol (charts, lead-lag)
 JUMP_BPS, JUMP_WINDOW_S = 3.0, 0.3
 BLOCK_USD = 75_000
 
+# streams each console subscribes to. TEL = exchange telemetry (carries every agent's heartbeat),
+# FEED = colocated market data, RELAY = market data after the WAN hop. md = where charts' quotes come from.
+ROLES = {"feed": dict(streams={"FEED": ("STAT",)}, md="FEED"),
+         "relay": dict(streams={"RELAY": ("Q.", "STAT")}, md="RELAY"),
+         "exchange": dict(streams={"TEL": ("TEL", "FILL")}, md=None),
+         "hft": dict(streams={"TEL": ("TEL", "FILL")}, md=None),
+         "retail": dict(streams={"TEL": ("TEL", "FILL"), "RELAY": ("Q.",)}, md="RELAY"),
+         "all": dict(streams={"TEL": ("TEL", "FILL"), "FEED": ("Q.", "STAT"), "RELAY": ("Q.", "T.", "STAT")}, md="FEED")}
+
+
+def role_of(console):
+    if console in ROLES:
+        return console
+    if console.startswith("hft"):
+        return "hft"
+    if console.startswith(("retail", "inst")):
+        return "retail"
+    return "all"            # noc, research, all-in-one
+
 
 class Collector:
-    def __init__(self):
+    def __init__(self, console=None):
+        self.console = console or os.environ.get("HFT_CONSOLE", "all")
+        self.role = ROLES[role_of(self.console)]
         self.lock = threading.Lock()
         self.t0 = time.time()
         self.tel = deque(maxlen=2400)                 # ~20 min of snapshots
@@ -46,31 +70,35 @@ class Collector:
         self._prev_agents = {}
         self._last_jump = 0.0
         self._last_event = {}
-        # control bus: the console binds, every node connects (one-way, nodes ack via their status)
+        # control bus: publish into the broker; nodes ack via their status (see hftsim/control.py)
         self.ctl_lock = threading.Lock()
-        self.ctl_log = deque(maxlen=50)               # [t_s, target, cmd, args, id]
-        self.ctl_id = 0
+        self.ctl_log = deque(maxlen=60)               # [t_s, target, cmd, args, id, by]
+        self.ctl_seen = set()
         self.ctl_error = None
         self.ctl = zmq.Context.instance().socket(zmq.PUB)
         self.ctl.setsockopt(zmq.LINGER, 0)
-        try:
-            self.ctl.bind(config.bind(config.CTRL_PORT))
-        except zmq.ZMQError as e:                     # e.g. a second console already owns the port
-            self.ctl_error = f"control port {config.CTRL_PORT} unavailable: {e}"
+        self.ctl.connect(config.ctrl_addr())
         self.thread = threading.Thread(target=self._run, daemon=True, name="collector")
         self.thread.start()
 
     # ------------------------------------------------------------------ control bus
     def send(self, target, cmd, **args):
         """Publish one operator command to a node (target = feed / relay / exchange / agent name / ALL)."""
-        if self.ctl_error:
-            return False
+        # ids are microsecond timestamps: unique across consoles without any coordination, and
+        # increasing, so "node acked id >= mine" means my command has been applied
         with self.ctl_lock:
-            self.ctl_id += 1
-            msg = {"id": self.ctl_id, "cmd": cmd, "args": args}
+            cid = time.time_ns() // 1000
+            msg = {"id": cid, "cmd": cmd, "args": args, "t": time.time(), "by": self.console}
             self.ctl.send_multipart([f"CTL.{target}".encode(), json.dumps(msg).encode()])
-            self.ctl_log.append([time.time(), target, cmd, args, self.ctl_id])
+            self._log_cmd(target, msg)
         return True
+
+    def _log_cmd(self, target, msg):
+        if msg["id"] in self.ctl_seen:
+            return
+        self.ctl_seen.add(msg["id"])
+        self.ctl_log.append([msg.get("t", time.time()), target, msg["cmd"], msg.get("args") or {}, msg["id"],
+                             msg.get("by", "?")])
 
     def acks(self):
         """Last command each node says it applied: {target: {"id", "msg", "n"}}."""
@@ -91,10 +119,10 @@ class Collector:
         with self.ctl_lock:
             log = [c for c in self.ctl_log if target is None or c[1] == target][-n:][::-1]
         out = []
-        for t, tgt, cmd, args, cid in log:
+        for t, tgt, cmd, args, cid, by in log:
             ack = acks.get(tgt) or {}
             done = (ack.get("id") or 0) >= cid
-            out.append(dict(t=t, target=tgt, cmd=cmd, args=args,
+            out.append(dict(t=t, target=tgt, cmd=cmd, args=args, by=by,
                             status="applied" if done else "sent",
                             reply=ack.get("msg") if ack.get("id") == cid else ""))
         return out
@@ -103,12 +131,15 @@ class Collector:
     def _run(self):
         ctx = zmq.Context.instance()
         socks = {}
-        for name, addr, topics in (("TEL", config.tel_addr(), ("TEL", "FILL")),
-                                   ("FEED", config.feed_addr(), ("Q.", "STAT")),
-                                   ("RELAY", config.relay_addr(), ("Q.", "T.", "STAT"))):
-            s = wire.sub_socket(ctx, addr, topics)
+        addrs = {"TEL": config.tel_addr(), "FEED": config.feed_addr(), "RELAY": config.relay_addr()}
+        for name, topics in self.role["streams"].items():
+            s = wire.sub_socket(ctx, addrs[name], topics)
             s.setsockopt(zmq.LINGER, 0)
             socks[s] = name
+        # every console also listens to the control bus, so its audit trail shows commands from all consoles
+        s = wire.sub_socket(ctx, config.ctrl_out_addr(), ("CTL.",))
+        s.setsockopt(zmq.LINGER, 0)
+        socks[s] = "CTL"
         poller = zmq.Poller()
         for s in socks:
             poller.register(s, zmq.POLLIN)
@@ -135,6 +166,10 @@ class Collector:
         self.events.append((now, level, text))
 
     def _handle(self, src, topic, m, rx):
+        if src == "CTL":
+            with self.ctl_lock:
+                self._log_cmd(topic[4:], m)
+            return
         with self.lock:
             self.last_rx[src] = rx / 1e9
             if topic == "TEL":
@@ -155,9 +190,12 @@ class Collector:
                 self.stat_hist[k].append((rx / 1e9, m))
             elif src == "FEED":
                 self.lat_colo.append((rx, (rx - m["tf"]) / 1e6))
-                self._on_quote(m)
+                if self.role["md"] == "FEED":
+                    self._on_quote(m)
             else:                                   # relay path
                 self.lat_relay.append((rx, (rx - m["tf"]) / 1e6))
+                if self.role["md"] == "RELAY" and m.get("k") == "Q":
+                    self._on_quote(m)
                 # feed seq is global and the relay link is FIFO: a jump in seq = messages dropped
                 if self.last_seq is not None and m["seq"] > self.last_seq + 1:
                     n = m["seq"] - self.last_seq - 1
@@ -221,8 +259,13 @@ class Collector:
             return list(self.tel)
 
     def fills_df(self):
+        # rebuilt only when a new print has arrived (it is read by several panes every second)
         with self.lock:
-            return pd.DataFrame(list(self.fills))
+            key = (len(self.fills), self.fills[-1]["t"] if self.fills else 0)
+            if getattr(self, "_fills_key", None) != key:
+                self._fills_cache = pd.DataFrame(list(self.fills))
+                self._fills_key = key
+            return self._fills_cache
 
     def quotes_df(self, sym):
         with self.lock:

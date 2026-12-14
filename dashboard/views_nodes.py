@@ -149,7 +149,7 @@ def overview_live():
     ev = "".join(f'<tr><td class="mono">{datetime.fromtimestamp(t).strftime("%H:%M:%S.%f")[:-3]}</td>'
                  f'<td class="{lvl.get(l, "OK")}">{lvl.get(l, "OK")}</td><td>{e(txt)}</td></tr>'
                  for t, l, txt in C.events_list(25))
-    cmd = "".join(f'<tr><td class="mono">{datetime.fromtimestamp(c["t"]).strftime("%H:%M:%S")}</td><td>{e(c["target"])}</td>'
+    cmd = "".join(f'<tr><td class="mono">{datetime.fromtimestamp(c["t"]).strftime("%H:%M:%S")}</td><td>{e(c.get("by", "?"))}</td><td>{e(c["target"])}</td>'
                   f'<td class="mono">{e(c["cmd"])} {e(args_text(c["args"]))}</td>'
                   f'<td class="{"OK" if c["status"] == "applied" else "PENDING"}">{"DONE" if c["status"] == "applied" else "SENT"}</td>'
                   f'<td>{e(c["reply"] or "")}</td></tr>' for c in C.commands(None, 10))
@@ -166,8 +166,8 @@ Logged in as noc - all nodes on {e(HOST)}</div></div>
 <div style="display:flex; gap:14px"><div style="flex:3"><div class="sect">Alert History (most recent first)</div>
 <table><tr><th>Time</th><th>State</th><th>Message</th></tr>{ev or '<tr><td colspan="3">no alerts</td></tr>'}</table></div>
 <div style="flex:2"><div class="sect">External Commands</div>
-<table><tr><th>Time</th><th>Target</th><th>Command</th><th>Result</th><th>Reply</th></tr>
-{cmd or '<tr><td colspan="5">no commands submitted</td></tr>'}</table></div></div></div>""")
+<table><tr><th>Time</th><th>From</th><th>Target</th><th>Command</th><th>Result</th><th>Reply</th></tr>
+{cmd or '<tr><td colspan="6">no commands submitted</td></tr>'}</table></div></div></div>""")
 
 
 def overview():
@@ -620,10 +620,9 @@ def exchange_risk_controls():
         send("exchange", "unkill", agent=who_)
 
 
-def exchange():
-    skins.use("desk")
-    desk_chrome(f"MatchOps 4.2  -  MATCH01 [colo-a  {HOST}]  -  Market Operations",
-                ["File", "View", "Market", "Sessions", "Risk", "Tools", "Help"])
+@st.fragment
+def exchange_toolbar():
+    # its own fragment: a click reruns these three buttons only, not the whole page
     b = st.columns([0.8, 0.6, 0.8, 6])
     if b[0].button("Halt Market", key="x_halt"):
         send("exchange", "halt")
@@ -631,6 +630,13 @@ def exchange():
         send("exchange", "resume")
     if b[2].button("Mass Cancel", key="x_cxl"):
         send("exchange", "cancel_all")
+
+
+def exchange():
+    skins.use("desk")
+    desk_chrome(f"MatchOps 4.2  -  MATCH01 [colo-a  {HOST}]  -  Market Operations",
+                ["File", "View", "Market", "Sessions", "Risk", "Tools", "Help"])
+    exchange_toolbar()
     tab = st.radio("tab", EX_TABS, horizontal=True, key="ex_tab", label_visibility="collapsed")
     if tab == "Risk Controls":
         st.html('<div class="desk" style="background:#f0f0f0; border:1px solid #a8a8a8; padding:2px 8px">'

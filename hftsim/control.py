@@ -1,8 +1,9 @@
 """Control bus: how the operator console (dashboard) steers the running nodes.
 
-The dashboard binds one PUB socket on CTRL_PORT. Every node (feed, relay, exchange, each agent)
-connects a SUB socket to it and subscribes to two topics: `CTL.<its own name>` and `CTL.ALL`.
-A command is a small JSON dict:  {"id": n, "cmd": "pause", "args": {...}}
+A small broker (hftsim/ctlbus.py) sits in the middle: every console connects a PUB socket to its
+input (CTRL_PORT), every node (feed, relay, exchange, each agent) connects a SUB socket to its output
+(CTRL_OUT_PORT) and subscribes to two topics: `CTL.<its own name>` and `CTL.ALL`.
+A command is a small JSON dict:  {"id": n, "cmd": "pause", "args": {...}, "t": sent, "by": console}
 
 Nodes never answer on this socket. Instead they echo the id of the last command they applied
 (plus a short message) inside the status they already publish (STAT / TEL / heartbeat), so the
@@ -21,7 +22,7 @@ class Listener:
         self.name = name
         self.sock = ctx.socket(zmq.SUB)
         self.sock.setsockopt(zmq.LINGER, 0)
-        self.sock.connect(config.ctrl_addr())
+        self.sock.connect(config.ctrl_out_addr())
         for t in (f"CTL.{name}", "CTL.ALL"):
             self.sock.setsockopt_string(zmq.SUBSCRIBE, t)
         self.ack = {"id": 0, "msg": "", "n": 0}     # echoed back in the node's status
