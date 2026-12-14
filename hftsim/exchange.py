@@ -121,7 +121,7 @@ class Exchange:
         t = m.get("t")
         if t == "HB":
             a.state = m.get("state", {})
-            a.hb = {k: m.get(k) for k in ("view", "reports", "ctl", "orders", "hb_t")}
+            a.hb = {k: m.get(k) for k in ("view", "reports", "ctl", "orders", "hb_t", "eng")}
         elif t == "NEW":
             self.new_order(a, m)
         elif t == "CXL":

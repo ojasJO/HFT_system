@@ -1,6 +1,8 @@
 """Retail / slow clients. They read market data through the relay and talk to the exchange over a
 ~30 ms link, so every decision is based on a market that is ~70 ms old by the time it lands."""
 import random
+import time
+from collections import deque
 
 from hftsim import config
 from hftsim.agents.base import Agent
@@ -91,6 +93,7 @@ class InstitutionalTWAP(Agent):
         self.parent = None
         self.n_parents = 0
         self.last_shortfall = None
+        self.done_parents = deque(maxlen=12)   # finished parents, newest last
 
     def _start_parent(self):
         sym = self.sym_cycle[self.n_parents % len(self.sym_cycle)]
@@ -99,7 +102,9 @@ class InstitutionalTWAP(Agent):
         side = "B" if (self.n_parents // len(self.sym_cycle)) % 2 == 0 else "S"
         self.parent = dict(s=sym, side=side, arrival=self.mid(sym), left=self.slices, n=self.slices,
                            child_qty=self.parent_notional / self.mid(sym) / self.slices,
-                           filled=0.0, cost=0.0)
+                           filled=0.0, cost=0.0, t0=time.time(), id=self.n_parents + 1)
+        self.signal(f"parent #{self.n_parents + 1} {'BUY' if side == 'B' else 'SELL'} ${self.parent_notional:,.0f} "
+                    f"{sym} over {self.slices} slices, arrival {self.parent['arrival']:,.2f}")
 
     def on_timer(self, now):
         if self.parent is None:
@@ -107,15 +112,32 @@ class InstitutionalTWAP(Agent):
             return
         p = self.parent
         if p["left"] > 0:
+            self.why = f"parent #{p['id']} slice {p['n'] - p['left'] + 1}/{p['n']}"
             self.market(p["s"], p["side"], p["child_qty"])
             p["left"] -= 1
         elif not self.open_orders(p["s"]):
             self.last_shortfall = self.shortfall()
+            self.done_parents.append(self._parent_row(p, "DONE"))
             self.n_parents += 1
             self.parent = None
 
     def reset(self):
+        if self.parent:
+            self.done_parents.append(self._parent_row(self.parent, "CANCELLED"))
         self.parent = None
+
+    def _parent_row(self, p, status):
+        return {"id": p["id"], "s": p["s"], "side": p["side"], "qty": round(p["child_qty"] * p["n"], 8),
+                "filled": round(p["filled"], 8), "avg": round(p["cost"] / p["filled"], 6) if p["filled"] else None,
+                "arrival": p["arrival"], "slices": [p["n"] - p["left"], p["n"]], "t0": p["t0"],
+                "elapsed": round(time.time() - p["t0"], 1), "shortfall": self.shortfall() if p is self.parent else None,
+                "status": status}
+
+    def detail(self):
+        rows = list(self.done_parents)
+        if self.parent:
+            rows.append(self._parent_row(self.parent, "WORKING"))
+        return {"parents": rows[::-1], "interval_s": self.timer_s}
 
     def on_fill(self, r):
         p = self.parent

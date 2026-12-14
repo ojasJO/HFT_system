@@ -33,12 +33,17 @@ class MarketMaker(Agent):
         self.live = {}            # (sym, side) -> (cid, px)
         self.pause_until = {}     # sym -> time
         self.guard_trips = 0
+        self.requotes = {}        # sym -> number of quote replacements
+        self.fair = {}            # sym -> (fair, half spread, skew bp) at the last quote
 
     def on_quote(self, sym, q):
         now = time.time()
-        if sym == config.LEADER and abs(self.move_bps(sym, self.guard_window)) >= self.guard_bps:
+        mv = self.move_bps(sym, self.guard_window) if sym == config.LEADER else 0
+        if abs(mv) >= self.guard_bps:
             if any(self.pause_until.get(a, 0) < now for a in ALTS):
                 self.guard_trips += 1
+                self.signal(f"GUARD  BTC {mv:+.2f}bp/{self.guard_window * 1e3:.0f}ms >= {self.guard_bps:g}bp: "
+                            f"pull ETH SOL BNB for {self.cooldown * 1e3:.0f}ms")
             for a in ALTS:
                 self.pause_until[a] = now + self.cooldown
                 self._pull(a)
@@ -60,8 +65,10 @@ class MarketMaker(Agent):
         q = self.quotes[sym]
         mid, tick = q["mid"], config.SYMBOLS[sym]["tick"]
         inv = self.pos[sym] * mid
-        fair = mid * (1 - max(-1.0, min(1.0, inv / self.max_inv)) * self.skew_bps * 1e-4)
+        skew = max(-1.0, min(1.0, inv / self.max_inv)) * self.skew_bps
+        fair = mid * (1 - skew * 1e-4)
         half = self.edge * (q["a"] - q["b"]) / 2
+        self.fair[sym] = (fair, half / mid * 1e4, skew)
         want = {"B": min(self.round_px(sym, fair - half, "B"), q["a"] - tick),
                 "S": max(self.round_px(sym, fair + half, "S"), q["b"] + tick)}
         if inv > self.max_inv:
@@ -80,11 +87,27 @@ class MarketMaker(Agent):
                 continue                                   # current quote is still good enough
             if alive:
                 self.cancel(cur[0])
+                self.requotes[sym] = self.requotes.get(sym, 0) + 1
+            self.why = f"{'requote' if alive else 'quote'} fair {fair:.6g} skew {skew:+.2f}bp"
             cid = self.order(sym, side, self.notional / mid, want[side])
             self.live[(sym, side)] = (cid, want[side])
 
     def reset(self):
         self.live.clear()
+
+    def detail(self):
+        now = time.time()
+        out = {}
+        for sym in self.quotes:
+            f = self.fair.get(sym)
+            qb, qa = self.live.get((sym, "B")), self.live.get((sym, "S"))
+            out[sym] = {"fair": f and f[0], "half_bp": f and round(f[1], 3), "skew_bp": f and round(f[2], 3),
+                        "inv_usd": round(self.pos[sym] * self.mid(sym)),
+                        "guard_ms": max(0, round((self.pause_until.get(sym, 0) - now) * 1e3)),
+                        "bid": qb[1] if qb and qb[0] in self.open else None,
+                        "ask": qa[1] if qa and qa[0] in self.open else None,
+                        "requotes": self.requotes.get(sym, 0)}
+        return {"syms": out, "max_inv": self.max_inv, "requote_bps": self.requote_bps}
 
     def state(self):
         now = time.time()
@@ -113,6 +136,8 @@ class LatencyArb(Agent):
         self.max_hold, self.catchup = max_hold, catchup
         self.trades = {}          # alt -> dict(side, t, mid0, exp_bps)
         self.signals = self.entries = 0
+        self.last_sig = None      # (time, BTC move) of the last trigger
+        self.last_cap = {}        # alt -> captured bp of the last trade
         self.captured = deque(maxlen=200)   # realised mid move captured per trade, bps
 
     def on_quote(self, sym, q):
@@ -122,20 +147,27 @@ class LatencyArb(Agent):
         if abs(mv) < self.trigger_bps:
             return
         self.signals += 1
+        self.last_sig = (time.time(), mv)
+        notes = []
         for alt in ALTS:
             aq = self.quotes.get(alt)
             if aq is None or alt in self.trades or self.open_orders(alt):
+                notes.append(f"{alt[:3]} busy")
                 continue
             exp = config.SYMBOLS[alt]["beta"] * mv
             cost = (aq["a"] - aq["b"]) / aq["mid"] * 1e4 + 2 * config.TAKER_FEE_BPS
             if abs(exp) < cost + 0.5:
+                notes.append(f"{alt[:3]} skip exp {exp:+.1f} < cost {cost:.1f}+0.5")
                 continue
+            notes.append(f"{alt[:3]} {'BUY' if exp > 0 else 'SELL'} exp {exp:+.1f} cost {cost:.1f}")
+            self.why = f"entry: exp {exp:+.2f}bp vs cost {cost:.2f}bp"
             side = "B" if exp > 0 else "S"
             px = aq["a"] * 1.0001 if side == "B" else aq["b"] * 0.9999   # marketable, 1 bp protection
             self.order(alt, side, self.notional / aq["mid"], self.round_px(alt, px, "S" if side == "B" else "B"),
                        tif="IOC")
             self.trades[alt] = dict(side=side, t=time.time(), mid0=aq["mid"], exp_bps=exp)
             self.entries += 1
+        self.signal(f"TRIGGER BTC {mv:+.2f}bp/{self.window * 1e3:.0f}ms | " + " | ".join(notes))
 
     def on_timer(self, now):
         for alt in list(self.trades):
@@ -150,13 +182,43 @@ class LatencyArb(Agent):
                 del self.trades[alt]
             return
         moved = (self.mid(alt) / tr["mid0"] - 1) * 1e4
-        if moved / tr["exp_bps"] >= self.catchup or now - tr["t"] >= self.max_hold:
+        caught = moved / tr["exp_bps"]
+        if caught >= self.catchup or now - tr["t"] >= self.max_hold:
+            reason = f"caught up {caught:.0%}" if caught >= self.catchup else f"timeout {self.max_hold:g}s ({caught:.0%})"
+            self.why = "exit: " + reason
             self.market(alt, "S" if self.pos[alt] > 0 else "B", abs(self.pos[alt]))
-            self.captured.append(moved if tr["side"] == "B" else -moved)
+            cap = moved if tr["side"] == "B" else -moved
+            self.captured.append(cap)
+            self.last_cap[alt] = round(cap, 2)
+            self.signal(f"EXIT   {alt} {reason}, held {(now - tr['t']) * 1e3:.0f}ms, captured {cap:+.2f}bp")
             del self.trades[alt]
 
     def reset(self):
         self.trades.clear()
+
+    def detail(self):
+        now = time.time()
+        mv = self.move_bps(config.LEADER, self.window)
+        alts = {}
+        for alt in ALTS:
+            aq = self.quotes.get(alt)
+            if not aq:
+                continue
+            beta = config.SYMBOLS[alt]["beta"]
+            cost = (aq["a"] - aq["b"]) / aq["mid"] * 1e4 + 2 * config.TAKER_FEE_BPS
+            tr = self.trades.get(alt)
+            hold = None
+            if tr:
+                moved = (aq["mid"] / tr["mid0"] - 1) * 1e4
+                hold = {"side": tr["side"], "age_ms": round((now - tr["t"]) * 1e3),
+                        "exp_bps": round(tr["exp_bps"], 2), "caught": round(moved / tr["exp_bps"], 3)}
+            alts[alt] = {"beta": beta, "lag_ms": config.SYMBOLS[alt].get("lag_ms"), "exp_bps": round(beta * mv, 3),
+                         "cost_bps": round(cost, 3), "hold": hold, "last_cap": self.last_cap.get(alt)}
+        c = list(self.captured)
+        return {"btc_move_bps": round(mv, 3), "window_ms": round(self.window * 1e3),
+                "last_trigger_ago_ms": round((now - self.last_sig[0]) * 1e3) if self.last_sig else None,
+                "alts": alts, "hit_rate": round(sum(x > 0 for x in c) / len(c), 3) if c else None,
+                "captures": [round(x, 2) for x in c[-40:]]}
 
     def state(self):
         c = list(self.captured)
@@ -183,6 +245,7 @@ class StatArb(Agent):
         self.z = {}
         self.beta = {}
         self.round_trips = 0
+        self.spread_sd = {}       # alt -> spread std dev, bp
 
     def on_timer(self, now):
         if any(self.mid(s) is None for s in config.SYMBOLS):
@@ -204,27 +267,46 @@ class StatArb(Agent):
                 continue
             z = (spread[-1] - spread.mean()) / sd
             self.z[alt], self.beta[alt] = round(float(z), 2), round(float(beta), 3)
+            self.spread_sd[alt] = float(sd) * 1e4
             self._trade(alt, z, beta)
 
     def _trade(self, alt, z, beta):
         if alt in self.legs:
             if abs(z) < self.z_out:
                 qa, qb = self.legs.pop(alt)
+                self.why = f"pair exit {alt[:3]} z={z:+.2f}"
                 self.market(alt, "S" if qa > 0 else "B", abs(qa))
+                self.why = f"pair exit hedge leg"
                 self.market(config.LEADER, "S" if qb > 0 else "B", abs(qb))
                 self.round_trips += 1
+                self.signal(f"EXIT   {alt[:3]}/BTC z={z:+.2f} inside {self.z_out:g}: close both legs")
             return
         if abs(z) < self.z_in:
             return
         sgn = -1 if z > 0 else 1                      # z>0: alt rich -> sell alt, buy BTC
         qa = sgn * self.notional / self.mid(alt)
         qb = -sgn * beta * self.notional / self.mid(config.LEADER)
+        self.why = f"pair entry {alt[:3]} z={z:+.2f}"
         self.market(alt, "B" if qa > 0 else "S", abs(qa))
+        self.why = f"hedge leg beta={beta:.3f}"
         self.market(config.LEADER, "B" if qb > 0 else "S", abs(qb))
         self.legs[alt] = (qa, qb)
+        self.signal(f"ENTRY  {alt[:3]}/BTC z={z:+.2f} beyond {self.z_in:g}: {'SELL' if qa < 0 else 'BUY'} "
+                    f"{alt[:3]}, {'BUY' if qb > 0 else 'SELL'} {abs(qb):.4f} BTC (beta {beta:.3f})")
 
     def reset(self):
         self.legs.clear()
+
+    def detail(self):
+        b = self.samples[config.LEADER]
+        pairs = {}
+        for alt in ALTS:
+            leg = self.legs.get(alt)
+            pairs[alt] = {"beta": self.beta.get(alt), "z": self.z.get(alt), "sd_bp": round(self.spread_sd.get(alt, 0), 3)
+                          if alt in self.spread_sd else None,
+                          "leg_alt": round(leg[0], 6) if leg else 0, "leg_btc": round(leg[1], 6) if leg else 0}
+        return {"pairs": pairs, "obs": len(b), "min_obs": self.min_obs, "window": b.maxlen,
+                "z_in": self.z_in, "z_out": self.z_out}
 
     def state(self):
         st = {f"z_{a[:3]}": self.z.get(a) for a in ALTS}

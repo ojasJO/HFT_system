@@ -9,8 +9,17 @@
   `rx` (when the agent received that event) and `tx` (when it sent the order), so the exchange
   can split tick-to-trade into market-data / think / order-path latency.
 
-Subclasses override on_quote / on_trade / on_fill / on_timer and state(), list their tunable
-parameters in PARAMS, and clear strategy memory in reset() (called on flatten).
+Subclasses override on_quote / on_trade / on_fill / on_timer, state() (a few headline numbers) and
+detail() (strategy-specific internals for the engineering console), list their tunable parameters in
+PARAMS, and clear strategy memory in reset() (called on flatten). Before sending an order a strategy
+may set self.why (shown in the order journal) and call self.signal(text) to log a decision.
+
+Engineering telemetry (all measured on the agent's own clock, sent in every heartbeat):
+  journal   life of each recent order: why it was sent, stamps feed->rx->tx, first response
+            round trip, fills, final state, slippage against the mid at decision time
+  latency   percentiles (p50/p90/p99/p99.9/max) of feed->rx, rx->tx (decision), tick-to-trade
+            (feed->tx), order round trip (tx -> first exec report), plus a t2t histogram
+  counters  orders, fills, cancels, rejects, IOC misses, order rate, order-to-trade ratio
 
 Operator controls (control bus, topic CTL.<agent name>):
   pause / resume            stop / restart the strategy (pause also cancels its resting orders);
@@ -20,6 +29,7 @@ Operator controls (control bus, topic CTL.<agent name>):
   order {s, side, notional, type, offset_bp}   manual order typed by the operator
   set {param, value}        change a strategy parameter live (only names listed in PARAMS)
 """
+import bisect
 import itertools
 import os
 import time
@@ -57,6 +67,13 @@ class Agent:
         self.paused = False
         self.manual = 0                          # orders typed by the operator
         self.reports = deque(maxlen=15)          # last exec reports, as this client received them
+        # --- engineering telemetry
+        self.why = ""                            # reason attached to the next order (set by the strategy)
+        self.journal = {}                        # cid -> lifecycle record (insertion ordered, last JOURNAL_N)
+        self.siglog = deque(maxlen=30)           # (t_ns, text) strategy decisions
+        self.lat_s = {k: deque(maxlen=4000) for k in ("feed_rx_us", "decide_us", "t2t_us", "rtt_ms")}
+        self.cnt = defaultdict(int)
+        self.sent_t = deque(maxlen=20000)        # send time of every order, for the order rate
         self.ctl = control.Listener(self.ctx, self.name)
         self._send({"t": "LOGIN", "kind": self.kind, "strategy": self.strategy, "desc": self.desc})
 
@@ -86,9 +103,15 @@ class Agent:
     def order(self, sym, side, qty, px=None, tif="GTC"):
         cid = f"{self.name}-{next(self._cid)}"
         self.open[cid] = dict(s=sym, side=side, px=px, qty=qty, status="pending")
+        tx = wire.now_ns()
         self._send({"t": "NEW", "cid": cid, "s": sym, "side": side, "px": px, "qty": round(qty, 8), "tif": tif,
-                    "trig": self._trig, "rx": self._rx, "tx": wire.now_ns()})
+                    "trig": self._trig, "rx": self._rx, "tx": tx})
+        self._journal_new(cid, sym, side, qty, px, tif, tx)
         return cid
+
+    def signal(self, text):
+        """Log a strategy decision (shown in the console's signal log)."""
+        self.siglog.append((wire.now_ns(), text))
 
     def market(self, sym, side, qty):
         return self.order(sym, side, qty, None, "IOC")
@@ -98,9 +121,11 @@ class Agent:
         if o and o["status"] != "cancelling":
             o["status"] = "cancelling"
             self._send({"t": "CXL", "cid": cid})
+            self.cnt["cxl_sent"] += 1
 
     def cancel_all(self):
         self._send({"t": "CXLALL"})
+        self.cnt["cxl_sent"] += sum(o["status"] != "cancelling" for o in self.open.values())
         for o in self.open.values():
             o["status"] = "cancelling"
 
@@ -121,6 +146,7 @@ class Agent:
     def on_fill(self, r): pass
     def on_timer(self, now): pass
     def state(self): return {}
+    def detail(self): return {}
     def reset(self): pass
 
     # ------------------------------------------------------------------ operator commands
@@ -152,6 +178,7 @@ class Agent:
         else:
             msg = f"ignored '{cmd}'"
         self.ctl.done(c, msg)
+        self.signal(f"operator: {cmd} -> {msg}")
 
     def manual_order(self, a):
         sym, side = a.get("s"), a.get("side")
@@ -160,6 +187,7 @@ class Agent:
             return "no market data for that symbol yet"
         qty = float(a.get("notional", 10_000)) / mid
         self.manual += 1
+        self.why = "manual (operator)"
         if a.get("type") == "LMT":
             off = float(a.get("offset_bp", 0)) * 1e-4      # + = further from the market (passive)
             px = self.round_px(sym, mid * (1 - off) if side == "B" else mid * (1 + off), side)
@@ -167,6 +195,85 @@ class Agent:
             return f"{'BUY' if side == 'B' else 'SELL'} {qty:.6g} {sym} LMT {px:g}"
         self.market(sym, side, qty)
         return f"{'BUY' if side == 'B' else 'SELL'} {qty:.6g} {sym} MKT"
+
+    # ------------------------------------------------------------------ engineering telemetry
+    JOURNAL_N = 80
+
+    def _journal_new(self, cid, sym, side, qty, px, tif, tx):
+        self.cnt["orders"] += 1
+        self.sent_t.append(tx)
+        trig, rx = self._trig, self._rx
+        if trig and rx:
+            self.lat_s["feed_rx_us"].append((rx - trig) / 1e3)
+            self.lat_s["decide_us"].append((tx - rx) / 1e3)
+            self.lat_s["t2t_us"].append((tx - trig) / 1e3)
+        self.journal[cid] = dict(cid=cid, s=sym, side=side, qty=qty, px=px, tif=tif, why=self.why,
+                                 trig=trig, rx=rx, tx=tx, mid=self.mid(sym), first=None, done=None,
+                                 filled=0.0, cost=0.0, n_fills=0, res="SENT")
+        self.why = ""
+        while len(self.journal) > self.JOURNAL_N:
+            self.journal.pop(next(iter(self.journal)))
+
+    def _journal_report(self, r, rx):
+        j = self.journal.get(r.get("cid"))
+        t = r.get("t")
+        self.cnt[{"FILL": "fills", "ACK": "acks", "CXLD": "cxld", "REJ": "rejects"}.get(t, "other")] += 1
+        if j is None:
+            return
+        if j["first"] is None:
+            j["first"] = rx
+            self.lat_s["rtt_ms"].append((rx - j["tx"]) / 1e6)
+        if t == "FILL":
+            j["n_fills"] += 1
+            j["filled"] += r["qty"]
+            j["cost"] += r["qty"] * r["px"]
+            j["liq"] = r.get("liq")
+            j["res"] = "FILLED" if r["leaves"] <= 1e-12 else "PARTIAL"
+        elif t == "ACK":
+            j["res"] = "LIVE"
+        elif t == "CXLD":
+            if j["tif"] == "IOC" or j["px"] is None:
+                j["res"] = "IOC PART" if j["filled"] else "IOC MISS"
+                self.cnt["ioc_miss"] += not j["filled"]
+            else:
+                j["res"] = "CXLD" + (" (part)" if j["filled"] else "")
+        elif t == "REJ":
+            j["res"] = "REJ " + r.get("reason", "")
+        if j["res"] not in ("LIVE", "PARTIAL"):
+            j["done"] = rx
+
+    @staticmethod
+    def _pctls(v):
+        if not v:
+            return None
+        v = sorted(v)
+        n = len(v)
+        return [n] + [round(v[min(n - 1, int(q * n))], 3) for q in (.5, .9, .99, .999)] + [round(v[-1], 3)]
+
+    # t2t histogram buckets, microseconds (log spaced)
+    HIST_EDGES = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000]
+
+    def engineering(self, now):
+        hist = [0] * (len(self.HIST_EDGES) + 1)
+        for v in self.lat_s["t2t_us"]:
+            hist[bisect.bisect_right(self.HIST_EDGES, v)] += 1
+        st = self.sent_t
+        r1 = len(st) - bisect.bisect_left(st, now - 1_000_000_000)
+        r10 = (len(st) - bisect.bisect_left(st, now - 10_000_000_000)) / 10
+        jr = []
+        for j in list(self.journal.values())[-30:]:
+            avg = j["cost"] / j["filled"] if j["filled"] else None
+            slip = None
+            if avg and j["mid"]:
+                slip = round((avg / j["mid"] - 1) * 1e4 * (1 if j["side"] == "B" else -1), 2)
+            us = lambda a, b: round((a - b) / 1e3, 1) if a and b else None
+            jr.append([j["cid"].split("-")[-1], j["s"], j["side"], round(j["qty"], 8), j["px"], j["tif"], j["why"],
+                       j["tx"], us(j["rx"], j["trig"]), us(j["tx"], j["rx"]),
+                       round((j["first"] - j["tx"]) / 1e6, 3) if j["first"] else None,
+                       j["res"], round(avg, 6) if avg else None, round(j["filled"], 8), slip, j.get("liq")])
+        return {"lat": {k: self._pctls(v) for k, v in self.lat_s.items()},
+                "hist": [self.HIST_EDGES, hist], "cnt": dict(self.cnt), "rate": [r1, round(r10, 1)],
+                "journal": jr, "siglog": list(self.siglog)[-20:], "detail": self.detail()}
 
     # ------------------------------------------------------------------ plumbing
     def _send(self, msg):
@@ -191,7 +298,9 @@ class Agent:
 
     def _on_report(self, r):
         cid, t = r.get("cid"), r.get("t")
-        self.reports.append({**r, "rx": wire.now_ns()})
+        rx = wire.now_ns()
+        self.reports.append({**r, "rx": rx})
+        self._journal_report(r, rx)
         o = self.open.get(cid)
         if t == "FILL":
             self.n_fills += 1
@@ -247,4 +356,4 @@ class Agent:
         ctl = {"paused": self.paused, "manual": self.manual, "ack": self.ctl.ack, "pid": os.getpid(),
                "params": {k: [getattr(self, k), lo, hi, label] for k, (lo, hi, label) in self.PARAMS.items()}}
         return {"t": "HB", "state": st, "view": view, "orders": orders, "reports": list(self.reports), "ctl": ctl,
-                "hb_t": now}
+                "hb_t": now, "eng": self.engineering(now)}
