@@ -2,7 +2,7 @@
 
 * Gateway: ROUTER :5557. Each agent logs in with a tier (hft / retail); the gateway delays every
   inbound order and outbound report by that tier's one-way latency (colocation vs remote).
-* Matching: per-symbol internal price-time book. External liquidity is the replayed feed BBO,
+* Matching: per-symbol internal price-time book (hftsim/book.py: price levels of FIFO queues). External liquidity is the replayed feed BBO,
   consumed until the next quote. Resting orders are filled passively when the outside market
   trades/quotes through them (counterparty "EXT").
 * Clearing: cash, positions, fees, PnL marked to feed mid, fill markouts (adverse selection).
@@ -15,7 +15,6 @@ Operator controls (control bus, topic CTL.exchange):
   gateway {tier, ms}            change the one-way order-link latency of a tier (hft / retail)
   cancel_all                    pull every resting order off the book
 """
-import bisect
 import os
 import heapq
 import itertools
@@ -27,6 +26,7 @@ from collections import defaultdict, deque
 import zmq
 
 from hftsim import config, control, wire
+from hftsim.book import BookSide
 
 SIGN = {"B": 1, "S": -1}
 OPP = {"B": "S", "S": "B"}
@@ -57,9 +57,12 @@ class Exchange:
         self.tel.bind(config.bind(config.TEL_PORT))
         self.ctl = control.Listener(self.ctx, "exchange")
         self.ext = {s: dict(bid=0.0, ask=0.0, bsz=0.0, asz=0.0, mid=0.0, last=0.0) for s in config.SYMBOLS}
-        # book[sym][side] = sorted list of (key, seq, order); key = -px for bids, px for asks
-        self.book = {s: {"B": [], "S": []} for s in config.SYMBOLS}
-        self.orders = {}          # (owner, cid) -> order dict
+        self.book = {s: {"B": BookSide("B"), "S": BookSide("S")} for s in config.SYMBOLS}
+        self.orders = {}                     # (owner, cid) -> resting order dict
+        self.by_owner = defaultdict(dict)    # owner -> {cid: order}, so per-participant work skips everyone else
+        # (owner, sym, side) -> [open qty resting, number of orders]: what the position limit has to reserve.
+        # Kept up to date on rest / fill / remove instead of summed over the owner's orders on every new order.
+        self.open_qty = defaultdict(lambda: [0.0, 0])
         self.accts = {}
         self.flow = defaultdict(lambda: [0.0, 0])
         self.gw = []              # gateway delay heap: (release, n, direction, ident, msg)
@@ -108,7 +111,7 @@ class Exchange:
             if session:
                 self.send(owner, {"t": "SYNC", "session": session, "pos": dict(a.pos),
                                   "open": {cid: {k: o[k] for k in ("s", "side", "px", "qty")}
-                                           for (who, cid), o in self.orders.items() if who == owner}})
+                                           for cid, o in self.by_owner[owner].items()}})
             print(f"[exch] login {owner} ({a.kind}/{a.strategy})", flush=True)
             return
         if owner not in self.accts:
@@ -150,7 +153,7 @@ class Exchange:
 
     def cancel_owner(self, owner):
         a = self.accts[owner]
-        for o in [o for (own, _), o in self.orders.items() if own == owner]:
+        for o in list(self.by_owner[owner].values()):
             self.remove(o)
             a.n_cancels += 1
             self.send(owner, {"t": "CXLD", "cid": o["cid"], "leaves": o["qty"]})
@@ -171,8 +174,7 @@ class Exchange:
         if (ext is None or side not in SIGN or not math.isfinite(qty) or qty <= 0 or not ext["mid"]
                 or (px is not None and (not isinstance(px, (int, float)) or not math.isfinite(px) or px <= 0))):
             return self.reject(a, cid, "bad order / no market", tr)
-        reserved = sum(o["qty"] for (owner, _), o in self.orders.items()
-                       if owner == a.name and o["s"] == sym and o["side"] == side)
+        reserved = self.open_qty[(a.name, sym, side)][0] if side in SIGN else 0.0
         projected = SIGN[side] * a.pos[sym] + reserved + qty
         local_limit = m.get("position_limit")
         if local_limit is not None and (not isinstance(local_limit, (int, float)) or not math.isfinite(local_limit)
@@ -211,7 +213,7 @@ class Exchange:
         self.send(a.name, {"t": "REJ", "cid": cid, "reason": reason})
 
     def best_contra(self, sym, side, owner):
-        for _, _, o in self.book[sym][OPP[side]]:
+        for o in self.book[sym][OPP[side]]:
             if o["owner"] != owner:  # self-trade prevention: skip own orders
                 return o
         return None
@@ -243,6 +245,8 @@ class Exchange:
         """Book one side of a trade for order o: reduce its open qty, update the owner's cash/position/fees,
         schedule markouts, send the exec report, and publish the print (once per trade, from the aggressor)."""
         o["qty"] -= qty
+        if o.get("_on_book"):
+            self.open_qty[(o["owner"], o["s"], o["side"])][0] -= qty
         a = self.accts[o["owner"]]
         sgn, notional = SIGN[o["side"]], px * qty
         a.cash -= sgn * notional
@@ -283,17 +287,20 @@ class Exchange:
             a.avg_px[sym] = px
 
     def rest(self, o):
-        key = -o["px"] if o["side"] == "B" else o["px"]
-        bisect.insort(self.book[o["s"]][o["side"]], (key, next(self.seq), o), key=lambda e: (e[0], e[1]))
+        self.book[o["s"]][o["side"]].add(o)
+        r = self.open_qty[(o["owner"], o["s"], o["side"])]
+        r[0] += o["qty"]
+        r[1] += 1
         self.orders[(o["owner"], o["cid"])] = o
+        self.by_owner[o["owner"]][o["cid"]] = o
 
     def remove(self, o):
-        lst = self.book[o["s"]][o["side"]]
-        for i, e in enumerate(lst):
-            if e[2] is o:
-                del lst[i]
-                break
+        if self.book[o["s"]][o["side"]].remove(o):
+            r = self.open_qty[(o["owner"], o["s"], o["side"])]
+            r[1] -= 1
+            r[0] = r[0] - o["qty"] if r[1] else 0.0     # snap to exactly 0 so float dust can't build up
         self.orders.pop((o["owner"], o["cid"]), None)
+        self.by_owner[o["owner"]].pop(o["cid"], None)
 
     # ------------------------------------------------------------------ market data
     def on_feed(self, topic, m):
@@ -322,7 +329,7 @@ class Exchange:
         mid = self.ext[sym]["mid"]
         for side in ("B", "S"):
             reserved = defaultdict(float)
-            for _, _, o in list(self.book[sym][side]):
+            for o in list(self.book[sym][side]):
                 owner = o["owner"]
                 projected = SIGN[side] * self.accts[owner].pos[sym] + reserved[owner] + o["qty"]
                 limit = min(self.max_pos, o.get("position_limit") or self.max_pos)
@@ -335,9 +342,9 @@ class Exchange:
 
     def sweep(self, sym, side, crosses, size):
         """Outside market trades through resting internal orders on `side`: fill them passively at their price."""
-        lst = self.book[sym][side]
-        while lst and crosses(lst[0][2]["px"]) and size > 1e-12:
-            o = lst[0][2]
+        book = self.book[sym][side]
+        while book and crosses(book.best()["px"]) and size > 1e-12:
+            o = book.best()
             q = min(o["qty"], size)
             if o["qty"] - q <= 1e-12:
                 self.remove(o)   # take it off the book first so the fill below sees a closed order
@@ -402,23 +409,12 @@ class Exchange:
         for s, e in self.ext.items():
             book = {}
             for side, key in (("B", "bids"), ("S", "asks")):
-                lv = {}
-                for _, _, o in self.book[s][side]:
-                    l = lv.setdefault(o["px"], [o["px"], 0.0, 0])
-                    l[1] += o["qty"]
-                    l[2] += 1
-                    if len(lv) > 5:
-                        lv.pop(o["px"])
-                        break
-                book[key] = [[p, round(q, 6), n] for p, q, n in lv.values()]
+                book[key] = [[p, round(q, 6), n] for p, q, n in self.book[s][side].depth(5)]
             syms[s] = dict(mid=e["mid"], bid=e["bid"], ask=e["ask"], bsz=e["bsz"], asz=e["asz"], last=e["last"],
                            spread_bps=round((e["ask"] - e["bid"]) / e["mid"] * 1e4, 3) if e["mid"] else None,
                            book=book)
         agents = {}
         now = time.time()
-        open_cnt = defaultdict(int)
-        for (own, _) in self.orders:
-            open_cnt[own] += 1
         for n, a in self.accts.items():
             mtm = sum(q * self.ext[s]["mid"] for s, q in a.pos.items())
             gross = sum(abs(q) * self.ext[s]["mid"] for s, q in a.pos.items())
@@ -429,13 +425,13 @@ class Exchange:
                 avg_px={s: a.avg_px[s] for s, q in a.pos.items() if abs(q) > 1e-9},
                 volume=round(a.volume, 2), n_orders=a.n_orders, n_cancels=a.n_cancels, n_fills=a.n_fills,
                 n_rejects=a.n_rejects, maker_vol=round(a.maker_vol, 2), taker_vol=round(a.taker_vol, 2),
-                open_orders=open_cnt[n],
+                open_orders=len(self.by_owner[n]),
                 lat={k: [wire.pctl(v, .5), wire.pctl(v, .99)] for k, v in a.lat.items()},
                 markout_pnl={h: p for h, (p, _) in a.mo.items()},
                 markout_bps={h: (round(p / no * 1e4, 3) if no else None) for h, (p, no) in a.mo.items()},
                 state=a.state, killed=n in self.killed,
                 book_orders=[[o["cid"], o["s"], o["side"], o["px"], round(o["qty"], 8)]
-                             for (own, _), o in self.orders.items() if own == n][:20],
+                             for o in list(self.by_owner[n].values())[:20]],
                 **a.hb)
         return {"t": wire.now_ns(), "uptime_s": round(now - self.t_start, 1),
                 "feed": {"msgs": self.feed_msgs, "last_seq": self.last_seq, "gaps": self.gaps},
