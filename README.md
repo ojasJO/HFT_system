@@ -1,5 +1,7 @@
 # HFT market simulation
 
+[![tests](https://github.com/ojasJO/HFT_system/actions/workflows/tests.yml/badge.svg)](https://github.com/ojasJO/HFT_system/actions/workflows/tests.yml)
+
 A small but complete electronic market, built to show *why* speed matters. A feed server replays
 market data, a relay forwards it to remote clients over a simulated WAN link, an exchange matches
 orders, and two kinds of trading clients compete: slow **retail** clients and colocated
@@ -44,6 +46,7 @@ console with a session list instead, `--only ctlbus feed ui-feed` starts a subse
 | `hftsim/feed.py` | Replays the CSVs in time order at real speed (or `--speed x`), stamps each message with a global sequence number and a send timestamp `tf`, publishes on :5555. |
 | `hftsim/relay.py` | Subscribes to the feed and republishes on :5556 after a delay of 40 ± 15 ms with 0.1 % drops. This is the WAN hop retail clients sit behind. The link is FIFO (jitter bunches messages, never reorders them), so seq gaps = dropped messages. |
 | `hftsim/exchange.py` | Order gateway, matching engine, clearing and telemetry (details below). |
+| `hftsim/book.py` | One side of the order book: price levels, each a FIFO queue (price-time priority). |
 | `hftsim/control.py` | The control bus: how the console sends commands to every node, and how nodes acknowledge them. |
 | `hftsim/agents/base.py` | Everything a client needs: market data subscription (feed or relay, depending on tier), order entry over a DEALER socket, order/position tracking from exec reports, heartbeats. |
 | `hftsim/agents/retail.py`, `hft.py` | The six strategies. |
@@ -139,6 +142,38 @@ Code layout:
 * `analytics.py`: pure maths (lead-lag cross-correlation, microprice, P&L attribution, staleness).
 * `ui.py`: the look (palette per node type, title bars, panels, key/value tables, log consoles, charts).
 * `app.py`: single-node mode (`HFT_CONSOLE`) or the all-in-one session list, and page routing.
+
+## Matching engine performance
+`bench/bench_matching.py` drives the exchange's order handler directly (no sockets, no gateway delay)
+with a seeded random flow: passive limit orders, cancels and marketable IOCs, internal liquidity only,
+the book held at a fixed number of resting orders. Numbers are per message, on one core of a desktop
+(Python 3.11, Windows), 100k messages each:
+
+| resting orders | before: msgs/s | before: p50 / p99 | after: msgs/s | after: p50 / p99 / p99.9 |
+|---:|---:|---:|---:|---:|
+| 1,000 | 2,333 | 442 / 889 µs | 118,045 | 3.9 / 31 / 56 µs |
+| 10,000 | 1,135 | 639 / 2,350 µs | 116,657 | 3.8 / 32 / 56 µs |
+| 50,000 | - | - | 120,256 | 3.9 / 34 / 69 µs |
+
+"Before" was one sorted Python list per side, plus two scans per order: the position-limit check
+summed the participant's resting orders, and a cancel searched the list. Now (`hftsim/book.py`) each
+side is a sorted list of price *levels*, each level a FIFO queue, so adding to a level is O(1), the
+best order is O(1), and a cancel just marks the order and skips it later (no search). The resting
+quantity the risk check needs is kept as a running total, updated on rest / fill / cancel. Cost no
+longer depends on how deep the book is. Both versions produce exactly the same fills on the same
+seed (27,424 and 27,206), so the speedup didn't change any matching result.
+
+```powershell
+.venv\Scripts\python bench\bench_matching.py --depth 1000 10000 50000 --n 100000
+```
+
+## Tests
+`python -m unittest discover -s tests` runs on every push (GitHub Actions, Ubuntu + Windows).
+`tests/test_book.py` is the randomized part: thousands of random adds / cancels / partial fills
+checked step by step against a deliberately simple reference book, and a random multi-participant
+order flow through the exchange with these checked after every message: no crossed book between
+different participants, positions and cash sum to zero (every trade has two sides), the order index,
+the book and the per-participant risk totals all agree, and price-then-time priority holds.
 
 ## Running across laptops
 Operator consoles listen on localhost. For LAN deployment, generate one shared key with
