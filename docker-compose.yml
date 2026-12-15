@@ -1,0 +1,106 @@
+# The whole market as separate machines: one container per node, on two networks.
+#
+#   colo  (172.31.1.0/24)  the data centre: feed, exchange, control bus, HFT agents
+#   wan   (172.31.2.0/24)  the outside world: retail / institutional clients
+#
+# The relay and the exchange sit on both. Clients only get market data through the relay, and the
+# relay's interface on the wan network is shaped by the Linux kernel with tc netem (40 ms +- 15 ms,
+# 0.1 % packet loss to start with), so the delay the clients see is real network delay, not a sleep.
+# The consoles container serves every node's screen on localhost:8501-8511.
+#
+#   docker compose up --build        then open http://localhost:8501 .. 8511
+#   docker compose down
+
+x-node: &node
+  build: .
+  image: hftsim
+  restart: on-failure          # come back if a node crashes, but not every time Docker starts
+  environment: &env
+    HFT_BIND: 0.0.0.0
+    HFT_FEED_HOST: feed
+    # the relay's name on the wan network only, so everyone reading it goes through the shaped link
+    HFT_RELAY_HOST: relay-wan
+    HFT_EXCH_HOST: exchange
+    HFT_CTRL_HOST: ctlbus
+    # nodes refuse unsigned commands once they listen on a network; set your own in .env
+    HFT_CONTROL_KEY: ${HFT_CONTROL_KEY:-local-docker-demo-key}
+
+services:
+  ctlbus:
+    <<: *node
+    command: python -m hftsim.ctlbus
+    networks: [colo, wan]
+
+  exchange:
+    <<: *node
+    command: python -m hftsim.exchange
+    networks: [colo, wan]
+
+  relay:
+    <<: *node
+    command: python -m hftsim.relay --netem-net 172.31.2.0/24 --delay-ms 40 --jitter-ms 15 --drop 0.001
+    cap_add: [NET_ADMIN]          # needed for tc
+    networks:
+      colo: {}
+      wan:
+        aliases: [relay-wan]
+    depends_on: [exchange]
+
+  feed:
+    <<: *node
+    command: python -m hftsim.feed --loop
+    networks: [colo]
+    depends_on: [exchange, relay]
+
+  hft_mm:
+    <<: *node
+    command: python -m hftsim.agents hft_mm
+    networks: [colo]
+    depends_on: [exchange]
+  hft_latarb:
+    <<: *node
+    command: python -m hftsim.agents hft_latarb
+    networks: [colo]
+    depends_on: [exchange]
+  hft_statarb:
+    <<: *node
+    command: python -m hftsim.agents hft_statarb
+    networks: [colo]
+    depends_on: [exchange]
+
+  retail_momo:
+    <<: *node
+    command: python -m hftsim.agents retail_momo
+    networks: [wan]
+    depends_on: [exchange, relay]
+  retail_dips:
+    <<: *node
+    command: python -m hftsim.agents retail_dips
+    networks: [wan]
+    depends_on: [exchange, relay]
+  inst_twap:
+    <<: *node
+    command: python -m hftsim.agents inst_twap
+    networks: [wan]
+    depends_on: [exchange, relay]
+
+  consoles:
+    <<: *node
+    environment:
+      <<: *env
+      HFT_UI_BIND: 0.0.0.0
+    command: >-
+      python run.py --no-browser --only ui-noc ui-feed ui-relay ui-exchange ui-hft_mm ui-hft_latarb
+      ui-hft_statarb ui-retail_momo ui-retail_dips ui-inst_twap ui-research
+    networks: [colo, wan]
+    ports:
+      - "127.0.0.1:8501-8511:8501-8511"
+    depends_on: [ctlbus, exchange, relay]
+
+networks:
+  colo:
+    ipam:
+      config: [{subnet: 172.31.1.0/24}]
+  wan:
+    ipam:
+      config: [{subnet: 172.31.2.0/24}]

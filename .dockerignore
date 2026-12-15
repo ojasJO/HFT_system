@@ -1,0 +1,12 @@
+.venv
+.git
+.github
+logs
+legacy
+bench
+tests
+**/__pycache__
+*.pyc
+CONTEXT.md
+data/capture-*
+data/active-recording

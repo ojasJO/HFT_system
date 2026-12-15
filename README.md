@@ -175,6 +175,38 @@ order flow through the exchange with these checked after every message: no cross
 different participants, positions and cash sum to zero (every trade has two sides), the order index,
 the book and the per-participant risk totals all agree, and price-then-time priority holds.
 
+## Running it as separate machines (Docker)
+```powershell
+docker compose up --build      # 11 containers + the consoles, then open http://localhost:8501 .. 8511
+docker compose down
+```
+Every node is its own container (`docker-compose.yml`), on two networks:
+
+| network | who | |
+|---|---|---|
+| `colo` 172.31.1.0/24 | feed, exchange, control bus, the three HFT agents | the data centre |
+| `wan` 172.31.2.0/24 | retail_momo, retail_dips, inst_twap | the outside world |
+
+The relay and the exchange are on both. Clients get market data only through the relay, and here the
+relay doesn't fake the WAN in Python. It forwards at once, and the Linux kernel shapes its `wan`
+interface with **`tc netem`** (`hftsim/relay.py`, `--netem-net`; the container gets `NET_ADMIN`).
+The `tc qdisc change ...` / `ip link set wan0 down` commands typed on the relay console change that
+real qdisc. Everyone reading the relay uses its `relay-wan` name, which only exists on the `wan`
+network, so even the consoles container (on both networks) can't take a shortcut past the shaping.
+
+Measured from the consoles container (feed send time to arrival, 2,000 messages):
+
+| link setting | colo path p50 / p99 | wan path p50 / p99 |
+|---|---|---|
+| netem 40 ms ± 15 ms, 0.1 % loss | 0.29 / 0.65 ms | 59 / 131 ms |
+| netem 120 ms, no jitter, no loss | | 120.7 / 121.4 ms |
+
+The first row is the interesting one: the median is well above the 40 ms setting. Jitter reorders
+packets, and TCP won't hand over later data until the earlier packets arrive, so a slow packet
+holds everything behind it (head-of-line blocking). The 0.1 % loss turns into retransmit timeouts
+in the p99, not into missing messages. The Python simulation can't show this; a real link does.
+Gateway (order) latency is still simulated by the exchange per tier.
+
 ## Running across laptops
 Operator consoles listen on localhost. For LAN deployment, generate one shared key with
 `python -c "import secrets; print(secrets.token_hex(32))"` and set `HFT_CONTROL_KEY` to that value
