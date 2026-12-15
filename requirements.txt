@@ -1,5 +1,5 @@
 pyzmq
 numpy
 pandas
-streamlit>=1.37
+streamlit>=1.68.0
 plotly

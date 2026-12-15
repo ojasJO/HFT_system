@@ -38,6 +38,7 @@ class Relay:
 
     def on_cmd(self, c):
         cmd, a = c.get("cmd"), c.get("args") or {}
+        applied = True
         if cmd == "link":
             self.delay_ms = max(0.0, float(a.get("delay_ms", self.delay_ms)))
             self.jitter_ms = max(0.0, float(a.get("jitter_ms", self.jitter_ms)))
@@ -52,8 +53,9 @@ class Relay:
             self.dropped += len(self.heap)
             self.heap.clear()
         else:
+            applied = False
             msg = f"ignored '{cmd}'"
-        self.ctl.done(c, msg)
+        self.ctl.done(c, msg, applied=applied)
 
     def on_feed(self, topic, body):
         self.received += 1

@@ -83,6 +83,7 @@ def main():
     q, tr = generate(a.minutes, a.seed)
     q.to_csv(DATA_DIR / "quotes.csv", index=False)
     tr.to_csv(DATA_DIR / "trades.csv", index=False)
+    (DATA_DIR / "active-recording").unlink(missing_ok=True)
     span = q.timestamp.max() - q.timestamp.min()
     print(f"wrote {len(q)} quotes, {len(tr)} trades over {span:.0f}s "
           f"({(len(q) + len(tr)) / span:.0f} msg/s) to {DATA_DIR}")

@@ -151,7 +151,7 @@ def overview_live():
                  for t, l, txt in C.events_list(25))
     cmd = "".join(f'<tr><td class="mono">{datetime.fromtimestamp(c["t"]).strftime("%H:%M:%S")}</td><td>{e(c.get("by", "?"))}</td><td>{e(c["target"])}</td>'
                   f'<td class="mono">{e(c["cmd"])} {e(args_text(c["args"]))}</td>'
-                  f'<td class="{"OK" if c["status"] == "applied" else "PENDING"}">{"DONE" if c["status"] == "applied" else "SENT"}</td>'
+                  f'<td class="{"OK" if c["status"] == "applied" else "PENDING"}">{e(c["status"].upper())}</td>'
                   f'<td>{e(c["reply"] or "")}</td></tr>' for c in C.commands(None, 10))
     st.html(f"""<div class="nms">
 <div class="hdr"><div><div class="title">Current Network Status</div>
@@ -206,7 +206,7 @@ def shell_lines(target, user_host, local_key, motd):
         if kind == "cmd":
             typed = x["args"].get("_typed") or f'{x["cmd"]} {args_text(x["args"])}'
             lines.append(prompt(user_host) + e(typed))
-            lines.append(f'{e(target)}d: {e(x["reply"] or "")}' if x["status"] == "applied" else
+            lines.append(f'{e(target)}d: {e(x["reply"] or "")}' if x["status"] != "sent" else
                          span(f"{target}d: request sent, waiting for ack ...", "d"))
         else:
             line, out = x
@@ -586,7 +586,7 @@ def exchange_live(tab):
         ex_time_sales(tel, ex, f)
     else:
         rows = [[(datetime.fromtimestamp(c["t"]).strftime("%H:%M:%S"), "num l"), c["cmd"], args_text(c["args"]),
-                 ("Applied", "good") if c["status"] == "applied" else ("Pending", "bk"), c["reply"] or ""]
+                 ("Applied", "good") if c["status"] == "applied" else (c["status"].title(), "bk"), c["reply"] or ""]
                 for c in C.commands("exchange", 14)]
         st.html('<div class="desk">' + desk_pane("Audit Trail", rows_table(["Time", "Action", "Parameters", "Status",
                 "Reply"], rows, "grid", left=(0, 1, 2, 3, 4)), 300) + ex_status(tel, ex) + "</div>")

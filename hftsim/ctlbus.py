@@ -1,25 +1,36 @@
 """Control bus broker: lets any number of operator consoles steer any node.
 
-Consoles connect a PUB socket to CTRL_PORT (XSUB side), nodes connect a SUB socket to CTRL_OUT_PORT
-(XPUB side), and zmq.proxy forwards every message (and every subscription, the other way). Nobody
-has to know how many consoles exist or where they run: on a real deployment each machine's console
-connects to this broker, wherever HFT_CTRL_HOST says it lives.
+Consoles publish to CTRL_PORT. The broker verifies signed LAN commands before forwarding
+them on CTRL_OUT_PORT. Nodes validate and deduplicate commands before applying them.
 
     python -m hftsim.ctlbus
 """
+import json
+
 import zmq
 
-from hftsim import config
+from hftsim import config, control
 
 
 def main():
+    key = control.control_key()
     ctx = zmq.Context()
-    front = ctx.socket(zmq.XSUB)           # consoles publish commands into this
+    front = ctx.socket(zmq.SUB)           # consoles publish commands into this
+    front.subscribe(b"CTL.")
     front.bind(config.bind(config.CTRL_PORT))
-    back = ctx.socket(zmq.XPUB)            # nodes (and consoles, for the audit trail) subscribe here
+    back = ctx.socket(zmq.PUB)            # nodes (and consoles, for the audit trail) subscribe here
     back.bind(config.bind(config.CTRL_OUT_PORT))
     print(f"ctlbus: consoles -> :{config.CTRL_PORT}, nodes <- :{config.CTRL_OUT_PORT}", flush=True)
-    zmq.proxy(front, back)
+    while True:
+        frames = front.recv_multipart()
+        if len(frames) != 2:
+            continue
+        topic, body = frames
+        try:
+            if control.valid_command(topic.decode(), json.loads(body), key):
+                back.send_multipart(frames)
+        except (UnicodeError, ValueError):
+            continue
 
 
 if __name__ == "__main__":

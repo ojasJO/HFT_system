@@ -122,14 +122,12 @@ every order records the feed send time of the event that caused it, when the age
 event, when it sent the order and when the first exec report came back.
 
 ### How the controls work (control bus)
-A tiny broker (`hftsim/ctlbus.py`, a ZMQ XSUB/XPUB proxy) sits in the middle so any number of
+A broker (`hftsim/ctlbus.py`, a ZMQ subscriber and publisher) sits in the middle so any number of
 consoles can steer any node: consoles publish into `:5560` (`HFT_CTRL_PORT`), nodes subscribe on
-`:5561` to `CTL.<its name>` and `CTL.ALL` (`hftsim/control.py`). A command is a small JSON dict
-`{"id", "cmd", "args", "t", "by"}`; the id is a microsecond timestamp, unique across consoles. Every
-console also listens to the bus, so the noc page lists commands typed on any machine. Nodes never reply on that socket. Instead they echo the id and a short message
-of the last command they applied inside the status they already publish (feed/relay `STAT`, exchange
-`TEL`, agent heartbeats). That is how the command log shows "✓ applied". Because the bus only goes
-one way, a node runs exactly the same whether or not a console is attached.
+`:5561` to `CTL.<its name>` and `CTL.ALL` (`hftsim/control.py`). Each command carries a UUID, target, timestamp and arguments. LAN deployments sign
+the target and message with the shared operator key. Nodes publish recent receipts in status
+updates. The console matches each receipt to its exact command ID and displays the outcome.
+Commands without a receipt stay marked as sent.
 
 Code layout:
 * `collector.py`: background thread with the ZMQ subscriptions, histories and the alert generator, plus the
@@ -143,6 +141,10 @@ Code layout:
 * `app.py`: single-node mode (`HFT_CONSOLE`) or the all-in-one session list, and page routing.
 
 ## Running across laptops
+Operator consoles listen on localhost. For LAN deployment, generate one shared key with
+`python -c "import secrets; print(secrets.token_hex(32))"` and set `HFT_CONTROL_KEY` to that value
+on each participating machine before launch. Use separate shells for the long-running commands below.
+
 By default every server listens on loopback only. To spread the nodes over several machines, set
 `HFT_BIND=0.0.0.0` on the machines that serve, and point the others at them (`hftsim/config.py`):
 ```powershell
@@ -167,7 +169,10 @@ Python 3.11, `time.time_ns()` only ticks every ~1 ms, so `wire.now_ns()` uses
 
 ## Real data
 `legacy/data_recorder/rec.py` records live Binance trades and top-of-book quotes into
-`data/trades.csv` / `data/quotes.csv` (needs `python-binance`). The feed replays them the same way.
+a fresh `data/capture-*/` directory. A completed recording becomes active through an atomic
+`data/active-recording` pointer (needs `python-binance`). The feed and legacy server both read the active capture. Generating synthetic data selects the root CSVs again.
+Looping and rewinding rebase each instrument to its previous mid to preserve price continuity.
+Reconnected agents recover exchange inventory and pause if they inherit exposure or orders.
 
 ## Legacy
 `legacy/` holds the first version of this project: Tkinter terminals with voting strategies

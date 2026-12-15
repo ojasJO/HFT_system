@@ -4,6 +4,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data"
+def market_data_dir():
+    pointer = DATA_DIR / "active-recording"
+    if pointer.exists():
+        name = pointer.read_text(encoding="utf-8").strip()
+        if not name.startswith("capture-") or Path(name).name != name:
+            raise ValueError("Invalid active recording directory")
+        return DATA_DIR / name
+    return DATA_DIR
+
+
 LOG_DIR = ROOT / "logs"
 
 FEED_HOST = os.environ.get("HFT_FEED_HOST", "127.0.0.1")

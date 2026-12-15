@@ -165,7 +165,7 @@ def web_ticket(name):
     ctl = a.get("ctl") or {}
     st.html(f'<div class="web" style="margin-top:10px"><div class="card"><h4>Trading bot &middot; {e(a.get("strategy", ""))}'
             f'<span style="float:right" class="tag {"can" if ctl.get("paused") else "ok"}">'
-            f'{"off" if ctl.get("paused") else "running"}</span></h4></div></div>')
+            f'{"flattening" if ctl.get("flattening") else "off" if ctl.get("paused") else "running"}</span></h4></div></div>')
     c1, c2 = st.columns(2)
     if c1.button("Stop bot", key=f"{name}_pause", width="stretch"):
         send(name, "pause")
@@ -249,7 +249,7 @@ def ems_live(name):
             f'<div style="display:flex; gap:4px"><div style="flex:2">{desk_pane("Child Orders (routed to MATCH01)", children, 330)}</div>'
             f'<div style="flex:1">{desk_pane("Market & Positions", market)}</div></div>'
             + status_bar([f"Logged on {name.upper()}" if a.get("connected") else "DISCONNECTED",
-                          "Algo engine STOPPED" if ctl.get("paused") else "Algo engine RUNNING",
+                          "Flattening" if ctl.get("flattening") else "Algo engine STOPPED" if ctl.get("paused") else "Algo engine RUNNING",
                           f"P&L {a['pnl']:+,.2f}", f"Fees {a['fees']:,.2f}", f"Orders {a['n_orders']:,}",
                           f"Fills {a['n_fills']:,}", f"Rejects {a['n_rejects']}", f"host {MACHINE.get(name)}",
                           f"pid {ctl.get('pid', '-')}", datetime.now().strftime("%H:%M:%S")]) + "</div>")
@@ -554,7 +554,7 @@ def quant_live(name):
     ex = tel.get("exchange") or {}
     ctl = a.get("ctl") or {}
     status = ("KILLED", "#ef5f5f") if a.get("killed") else ("DISCONNECTED", "#ef5f5f") if not a.get("connected") else \
-        ("STOPPED", "#e0b341") if ctl.get("paused") else ("RUNNING", "#4cc27a")
+        ("FLATTENING", "#e0b341") if ctl.get("flattening") else ("STOPPED", "#e0b341") if ctl.get("paused") else ("RUNNING", "#4cc27a")
     hb_age = (datetime.now().timestamp() - a["hb_t"] / 1e9) if a.get("hb_t") else None
     gw = (ex.get("gw_ms") or config.GATEWAY_LATENCY_MS)["hft"][0]
     st.html(f'<div class="qbar"><span><b>{e(name)}</b> &nbsp;{e(a.get("strategy", ""))} &nbsp; '
@@ -591,7 +591,7 @@ def quant_audit(name):
     for c in C.commands(name, 8) + [c for c in C.commands("exchange", 8) if c["args"].get("agent") == name]:
         ok = c["status"] == "applied"
         lines.append(f'{span(datetime.fromtimestamp(c["t"]).strftime("%H:%M:%S"), "d")} {e(c["cmd"])} '
-                     f'{e(args_text(c["args"]))}\n  {span(("ok " + (c["reply"] or "")) if ok else "pending", "g" if ok else "a")}')
+                     f'{e(args_text(c["args"]))}\n  {span(("ok " + (c["reply"] or "")) if ok else c["status"] + " " + c["reply"], "g" if ok else "a")}')
     st.html(qpane("operator audit", f'<div class="qlog" style="height:200px; white-space:pre-wrap">{chr(10).join(lines) or "-"}</div>'))
 
 

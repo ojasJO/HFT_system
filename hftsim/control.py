@@ -10,16 +10,50 @@ Nodes never answer on this socket. Instead they echo the id of the last command 
 dashboard can show "applied" next to each command it sent. Keeping it one-way means a node keeps
 running exactly the same whether or not a dashboard is attached.
 """
+import hashlib
+import hmac
 import json
+import os
+import time
+from collections import deque
 
 import zmq
 
 from hftsim import config
 
 
+def control_key():
+    key = os.environ.get("HFT_CONTROL_KEY", "").encode()
+    local = {"127.0.0.1", "localhost", "::1"}
+    if not key and (config.BIND_HOST not in local or config.CTRL_HOST not in local):
+        raise ValueError("Set HFT_CONTROL_KEY on every host for LAN control")
+    return key
+
+
+def signature(topic, msg, key):
+    fields = {k: v for k, v in msg.items() if k != "signature"}
+    body = json.dumps([topic, fields], sort_keys=True, separators=(",", ":")).encode()
+    return hmac.new(key, body, hashlib.sha256).hexdigest()
+
+
+def valid_command(topic, msg, key):
+    if not isinstance(msg, dict) or not isinstance(msg.get("id"), (str, int)):
+        return False
+    stamp = msg.get("t")
+    if not isinstance(stamp, (int, float)) or not abs(time.time() - stamp) <= 30:
+        return False
+    if not isinstance(msg.get("cmd"), str) or not isinstance(msg.get("args", {}), dict):
+        return False
+    tag = msg.get("signature", "")
+    return not key or (isinstance(tag, str) and tag.isascii() and hmac.compare_digest(tag, signature(topic, msg, key)))
+
+
 class Listener:
     def __init__(self, ctx, name):
         self.name = name
+        self.key = control_key()
+        self.history = deque(maxlen=60)
+        self.seen = {}
         self.sock = ctx.socket(zmq.SUB)
         self.sock.setsockopt(zmq.LINGER, 0)
         self.sock.connect(config.ctrl_out_addr())
@@ -36,11 +70,21 @@ class Listener:
             except zmq.Again:
                 return out
             try:
-                out.append(json.loads(body))
+                msg = json.loads(body)
+                topic = topic.decode()
+                if topic not in (f"CTL.{self.name}", "CTL.ALL") or not valid_command(topic, msg, self.key):
+                    continue
+                now = time.time()
+                self.seen = {cid: expiry for cid, expiry in self.seen.items() if expiry >= now}
+                if msg["id"] not in self.seen:
+                    self.seen[msg["id"]] = msg["t"] + 30
+                    out.append(msg)
             except ValueError:
                 pass
 
-    def done(self, cmd, msg):
+    def done(self, cmd, msg, applied=True):
         """Record that a command was applied (or refused): msg is shown on the dashboard."""
-        self.ack = {"id": cmd.get("id", 0), "msg": msg, "n": self.ack["n"] + 1}
+        receipt = {"id": cmd["id"], "msg": msg, "status": "applied" if applied else "refused"}
+        self.history.append(receipt)
+        self.ack = {**receipt, "n": self.ack["n"] + 1, "history": list(self.history)}
         print(f"[{self.name}] ctl {cmd.get('cmd')} -> {msg}", flush=True)

@@ -31,6 +31,8 @@ Operator controls (control bus, topic CTL.<agent name>):
 """
 import bisect
 import itertools
+import uuid
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 import os
 import time
 from collections import defaultdict, deque
@@ -75,6 +77,13 @@ class Agent:
         self.cnt = defaultdict(int)
         self.sent_t = deque(maxlen=20000)        # send time of every order, for the order rate
         self.ctl = control.Listener(self.ctx, self.name)
+        self.session = uuid.uuid4().hex
+        self.synced = False
+        self.flattening = False
+        self.next_close = 0.0
+        self._login()
+
+    def _login(self):
         self._send({"t": "LOGIN", "kind": self.kind, "strategy": self.strategy, "desc": self.desc})
 
     # ------------------------------------------------------------------ helpers for strategies
@@ -96,16 +105,16 @@ class Agent:
     def round_px(self, sym, px, side):
         """Round to tick, away from the touch (bids down, asks up), so we never cross by rounding."""
         tick = config.SYMBOLS[sym]["tick"]
-        n = px / tick
-        n = int(n) if side == "B" else -int(-n)
-        return round(n * tick, 8)
+        step = Decimal(str(tick))
+        ticks = Decimal(str(px)) / step
+        return float(ticks.to_integral_value(rounding=ROUND_FLOOR if side == "B" else ROUND_CEILING) * step)
 
-    def order(self, sym, side, qty, px=None, tif="GTC"):
-        cid = f"{self.name}-{next(self._cid)}"
+    def order(self, sym, side, qty, px=None, tif="GTC", position_limit=None):
+        cid = f"{self.name}-{self.session}-{next(self._cid)}"
         self.open[cid] = dict(s=sym, side=side, px=px, qty=qty, status="pending")
         tx = wire.now_ns()
         self._send({"t": "NEW", "cid": cid, "s": sym, "side": side, "px": px, "qty": round(qty, 8), "tif": tif,
-                    "trig": self._trig, "rx": self._rx, "tx": tx})
+                    "trig": self._trig, "rx": self._rx, "tx": tx, "position_limit": position_limit})
         self._journal_new(cid, sym, side, qty, px, tif, tx)
         return cid
 
@@ -134,11 +143,22 @@ class Agent:
                 if (sym is None or o["s"] == sym) and (side is None or o["side"] == side)}
 
     def flatten(self):
+        self.flattening = True
+        self.next_close = 0.0
         self.cancel_all()
-        for sym, q in self.pos.items():
-            if abs(q) > 1e-12 and sym in self.quotes:
-                self.market(sym, "S" if q > 0 else "B", abs(q))
-        self.reset()
+
+    def reconcile_flatten(self, now):
+        if self.open or now < self.next_close:
+            return
+        balances = [(s, q) for s, q in self.pos.items() if abs(q) >= 0.5e-8]
+        if not balances:
+            self.reset()
+            self.flattening = False
+            self.signal("flatten complete")
+            return
+        for sym, qty in balances:
+            self.market(sym, "S" if qty > 0 else "B", abs(qty))
+        self.next_close = now + 0.5
 
     # ------------------------------------------------------------------ strategy hooks
     def on_quote(self, sym, q): pass
@@ -152,6 +172,7 @@ class Agent:
     # ------------------------------------------------------------------ operator commands
     def on_cmd(self, c):
         cmd, a = c.get("cmd"), c.get("args") or {}
+        applied = True
         self._trig = self._rx = None             # operator orders are not triggered by a market event
         if cmd == "pause":
             self.paused = True
@@ -166,8 +187,8 @@ class Agent:
         elif cmd == "cancel_all":
             self.cancel_all()
             msg = "cancel all sent"
-        elif cmd == "order":
-            msg = self.manual_order(a)
+        elif cmd == "order" and self.synced and not self.flattening:
+            applied, msg = self.manual_order(a)
         elif cmd == "set" and a.get("param") in self.PARAMS:
             k = a["param"]
             lo, hi, _ = self.PARAMS[k]
@@ -176,15 +197,16 @@ class Agent:
             setattr(self, k, v)
             msg = f"{k}: {old:g} -> {v:g}"
         else:
+            applied = False
             msg = f"ignored '{cmd}'"
-        self.ctl.done(c, msg)
+        self.ctl.done(c, msg, applied=applied)
         self.signal(f"operator: {cmd} -> {msg}")
 
     def manual_order(self, a):
         sym, side = a.get("s"), a.get("side")
         mid = self.mid(sym)
         if mid is None or side not in ("B", "S"):
-            return "no market data for that symbol yet"
+            return False, "no market data or invalid side"
         qty = float(a.get("notional", 10_000)) / mid
         self.manual += 1
         self.why = "manual (operator)"
@@ -192,9 +214,9 @@ class Agent:
             off = float(a.get("offset_bp", 0)) * 1e-4      # + = further from the market (passive)
             px = self.round_px(sym, mid * (1 - off) if side == "B" else mid * (1 + off), side)
             self.order(sym, side, qty, px)
-            return f"{'BUY' if side == 'B' else 'SELL'} {qty:.6g} {sym} LMT {px:g}"
+            return True, f"{'BUY' if side == 'B' else 'SELL'} {qty:.6g} {sym} LMT {px:g}"
         self.market(sym, side, qty)
-        return f"{'BUY' if side == 'B' else 'SELL'} {qty:.6g} {sym} MKT"
+        return True, f"{'BUY' if side == 'B' else 'SELL'} {qty:.6g} {sym} MKT"
 
     # ------------------------------------------------------------------ engineering telemetry
     JOURNAL_N = 80
@@ -277,7 +299,7 @@ class Agent:
 
     # ------------------------------------------------------------------ plumbing
     def _send(self, msg):
-        self.oe.send(wire.dumps(msg))
+        self.oe.send(wire.dumps({**msg, "session": self.session}))
 
     def _on_md(self, topic, m):
         if self._last_seq and m["seq"] > self._last_seq + 1:
@@ -291,13 +313,30 @@ class Agent:
             m["rx"] = rx
             self.quotes[sym] = m
             self.hist[sym].append((rx / 1e9, m["mid"]))
-            if not self.paused:
+            if self.synced and not self.paused and not self.flattening:
                 self.on_quote(sym, m)
-        elif sym in self.quotes and not self.paused:
+        elif sym in self.quotes and self.synced and not self.paused and not self.flattening:
             self.on_trade(sym, m)
 
     def _on_report(self, r):
         cid, t = r.get("cid"), r.get("t")
+        if t == "LOGIN_REQUIRED":
+            self.synced = False
+            self.paused = True
+            self._login()
+            return
+        if t == "SYNC":
+            if r.get("session") == self.session and not self.synced:
+                self.reset()
+                self.pos = defaultdict(float, r["pos"])
+                self.open = {cid: {**o, "status": "live"} for cid, o in r["open"].items()}
+                self.synced = True
+                if self.open or any(abs(q) > 1e-9 for q in self.pos.values()):
+                    self.paused = True
+                    self.cancel_all()
+            return
+        if not self.synced:
+            return
         rx = wire.now_ns()
         self.reports.append({**r, "rx": rx})
         self._journal_report(r, rx)
@@ -336,14 +375,19 @@ class Agent:
             for c in self.ctl.poll():
                 self.on_cmd(c)
             now = time.time()
+            if self.synced and self.flattening:
+                self.reconcile_flatten(now)
             if now >= next_timer:
                 next_timer = now + self.timer_s
                 # timer-driven orders are triggered by the latest market data we have seen
-                if not self.paused:
+                if self.synced and not self.paused and not self.flattening:
                     self.on_timer(now)
             if now >= next_hb:
                 next_hb = now + 0.5
-                self._send(self.heartbeat())
+                if self.synced:
+                    self._send(self.heartbeat())
+                else:
+                    self._login()
 
     def heartbeat(self):
         """Everything the operator console shows about this client, from the client's own point of view."""
@@ -353,7 +397,7 @@ class Agent:
         view = {s: [q["b"], q["a"], round((now - q["rx"]) / 1e6, 1), round((q["rx"] - q["tf"]) / 1e6, 3)]
                 for s, q in self.quotes.items()}
         orders = [[c, o["s"], o["side"], o["px"], round(o["qty"], 8), o["status"]] for c, o in self.open.items()][:20]
-        ctl = {"paused": self.paused, "manual": self.manual, "ack": self.ctl.ack, "pid": os.getpid(),
+        ctl = {"flattening": self.flattening, "paused": self.paused, "manual": self.manual, "ack": self.ctl.ack, "pid": os.getpid(),
                "params": {k: [getattr(self, k), lo, hi, label] for k, (lo, hi, label) in self.PARAMS.items()}}
         return {"t": "HB", "state": st, "view": view, "orders": orders, "reports": list(self.reports), "ctl": ctl,
                 "hb_t": now, "eng": self.engineering(now)}

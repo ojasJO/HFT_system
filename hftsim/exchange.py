@@ -19,6 +19,7 @@ import bisect
 import os
 import heapq
 import itertools
+import math
 import random
 import time
 from collections import defaultdict, deque
@@ -40,6 +41,7 @@ class Acct:
         self.n_orders = self.n_cancels = self.n_fills = self.n_rejects = 0
         self.lat = {k: deque(maxlen=2000) for k in ("md_ms", "think_ms", "ord_ms", "t2t_ms")}
         self.mo = {h: [0.0, 0.0] for h in config.MARKOUT_HORIZONS}  # pnl usd, notional
+        self.session = None
         self.state, self.last_seen = {}, 0.0
         self.hb = {}              # the client's own view (quotes it sees, reports it got, its controls)
 
@@ -94,13 +96,26 @@ class Exchange:
         owner = ident.decode()
         if msg.get("t") == "LOGIN":
             a = self.accts.get(owner) or Acct(owner)
+            session = msg.get("session")
+            if session and session != a.session:
+                # Retire in-flight messages from the old process before taking the snapshot.
+                self.gw = [item for item in self.gw if item[3] != owner]
+                heapq.heapify(self.gw)
+                a.session = session
             a.kind, a.strategy, a.desc = msg.get("kind", "retail"), msg.get("strategy", "?"), msg.get("desc", "")
             a.last_seen = time.time()
             self.accts[owner] = a
+            if session:
+                self.send(owner, {"t": "SYNC", "session": session, "pos": dict(a.pos),
+                                  "open": {cid: {k: o[k] for k in ("s", "side", "px", "qty")}
+                                           for (who, cid), o in self.orders.items() if who == owner}})
             print(f"[exch] login {owner} ({a.kind}/{a.strategy})", flush=True)
             return
         if owner not in self.accts:
             self.accts[owner] = Acct(owner)
+        if msg.get("session") != self.accts[owner].session:
+            self.send(owner, {"t": "LOGIN_REQUIRED"})
+            return
         self.msgs_in += 1
         self._enqueue("in", owner, msg)
 
@@ -153,9 +168,18 @@ class Exchange:
             return self.reject(a, cid, "market halted", tr)
         if a.name in self.killed:
             return self.reject(a, cid, "kill switch on", tr)
-        if ext is None or side not in SIGN or qty <= 0 or not ext["mid"]:
+        if (ext is None or side not in SIGN or not math.isfinite(qty) or qty <= 0 or not ext["mid"]
+                or (px is not None and (not isinstance(px, (int, float)) or not math.isfinite(px) or px <= 0))):
             return self.reject(a, cid, "bad order / no market", tr)
-        if abs(a.pos[sym] + SIGN[side] * qty) * ext["mid"] > self.max_pos:
+        reserved = sum(o["qty"] for (owner, _), o in self.orders.items()
+                       if owner == a.name and o["s"] == sym and o["side"] == side)
+        projected = SIGN[side] * a.pos[sym] + reserved + qty
+        local_limit = m.get("position_limit")
+        if local_limit is not None and (not isinstance(local_limit, (int, float)) or not math.isfinite(local_limit)
+                                        or local_limit <= 0):
+            return self.reject(a, cid, "bad position limit", tr)
+        limit = min(self.max_pos, local_limit) if local_limit is not None else self.max_pos
+        if projected * ext["mid"] > limit + 1e-6:
             return self.reject(a, cid, "risk limit", tr)
         if (a.name, cid) in self.orders:
             return self.reject(a, cid, "duplicate cid", tr)
@@ -166,7 +190,7 @@ class Exchange:
             a.lat["ord_ms"].append((now - tx) / 1e6)
             a.lat["t2t_ms"].append((now - trig) / 1e6)
 
-        o = dict(owner=a.name, cid=cid, s=sym, side=side, px=px, qty=qty, tr=tr)
+        o = dict(owner=a.name, cid=cid, s=sym, side=side, px=px, qty=qty, tr=tr, position_limit=local_limit)
         self.match(o)
         filled = qty - o["qty"]
         if o["qty"] <= 1e-12:
@@ -283,32 +307,49 @@ class Exchange:
             return
         if m["k"] == "Q":
             ext.update(bid=m["b"], ask=m["a"], bsz=m["bs"], asz=m["as"], mid=(m["b"] + m["a"]) / 2)
-            self.sweep(sym, "B", lambda px: px >= ext["ask"], ext["ask"])
-            self.sweep(sym, "S", lambda px: px <= ext["bid"], ext["bid"])
+            self.recheck_resting(sym)
+            ext["asz"] = self.sweep(sym, "B", lambda px: px >= ext["ask"], ext["asz"])
+            ext["bsz"] = self.sweep(sym, "S", lambda px: px <= ext["bid"], ext["bsz"])
         else:
             ext["last"] = m["p"]
             if not ext["mid"]:
                 return
             side = "S" if m["p"] >= ext["mid"] else "B"  # resting side hit by the outside aggressor
             self.sweep(sym, side, (lambda px: px >= m["p"]) if side == "B" else (lambda px: px <= m["p"]),
-                       None, m["q"])
+                       m["q"])
 
-    def sweep(self, sym, side, crosses, _px, size=None):
+    def recheck_resting(self, sym):
+        mid = self.ext[sym]["mid"]
+        for side in ("B", "S"):
+            reserved = defaultdict(float)
+            for _, _, o in list(self.book[sym][side]):
+                owner = o["owner"]
+                projected = SIGN[side] * self.accts[owner].pos[sym] + reserved[owner] + o["qty"]
+                limit = min(self.max_pos, o.get("position_limit") or self.max_pos)
+                if projected * mid <= limit + 1e-6:
+                    reserved[owner] += o["qty"]
+                else:
+                    self.remove(o)
+                    self.accts[owner].n_cancels += 1
+                    self.send(owner, {"t": "CXLD", "cid": o["cid"], "leaves": o["qty"], "reason": "risk limit"})
+
+    def sweep(self, sym, side, crosses, size):
         """Outside market trades through resting internal orders on `side`: fill them passively at their price."""
         lst = self.book[sym][side]
-        while lst and crosses(lst[0][2]["px"]) and (size is None or size > 1e-12):
+        while lst and crosses(lst[0][2]["px"]) and size > 1e-12:
             o = lst[0][2]
-            q = o["qty"] if size is None else min(o["qty"], size)
+            q = min(o["qty"], size)
             if o["qty"] - q <= 1e-12:
                 self.remove(o)   # take it off the book first so the fill below sees a closed order
             self.sweeps.append([wire.now_ns(), o["owner"], sym, o["side"], o["px"], round(q, 8)])
             self.fill(o, o["px"], q, "M", "EXT")
-            if size is not None:
-                size -= q
+            size -= q
+        return size
 
     # ------------------------------------------------------------------ operator commands
     def on_cmd(self, c):
         cmd, a = c.get("cmd"), c.get("args") or {}
+        applied = True
         who = a.get("agent")
         if cmd == "halt":
             self.halted = True
@@ -325,6 +366,8 @@ class Exchange:
             msg = f"kill switch OFF for {who}"
         elif cmd == "risk":
             self.max_pos = max(1_000.0, float(a.get("max_pos", self.max_pos)))
+            for sym in self.book:
+                self.recheck_resting(sym)
             msg = f"position limit ${self.max_pos:,.0f} per symbol"
         elif cmd == "gateway" and a.get("tier") in self.gw_lat:
             self.gw_lat[a["tier"]][0] = max(0.01, float(a.get("ms", 1)))
@@ -336,8 +379,9 @@ class Exchange:
                 self.cancel_owner(owner)
             msg = f"cancelled {n} resting orders"
         else:
+            applied = False
             msg = f"ignored '{cmd}'"
-        self.ctl.done(c, msg)
+        self.ctl.done(c, msg, applied=applied)
 
     # ------------------------------------------------------------------ telemetry
     def pump_markouts(self):
@@ -387,6 +431,7 @@ class Exchange:
                 n_rejects=a.n_rejects, maker_vol=round(a.maker_vol, 2), taker_vol=round(a.taker_vol, 2),
                 open_orders=open_cnt[n],
                 lat={k: [wire.pctl(v, .5), wire.pctl(v, .99)] for k, v in a.lat.items()},
+                markout_pnl={h: p for h, (p, _) in a.mo.items()},
                 markout_bps={h: (round(p / no * 1e4, 3) if no else None) for h, (p, no) in a.mo.items()},
                 state=a.state, killed=n in self.killed,
                 book_orders=[[o["cid"], o["s"], o["side"], o["px"], round(o["qty"], 8)]

@@ -14,6 +14,7 @@ Operator controls (control bus, topic CTL.feed):
   clear_shocks          remove all price offsets
 """
 import argparse
+import math
 import os
 import time
 from collections import deque
@@ -25,12 +26,13 @@ from hftsim import config, control, wire
 
 
 def load():
-    q = pd.read_csv(config.DATA_DIR / "quotes.csv")
-    t = pd.read_csv(config.DATA_DIR / "trades.csv")
+    directory = config.market_data_dir()
+    q = pd.read_csv(directory / "quotes.csv")
+    t = pd.read_csv(directory / "trades.csv")
     q["k"], t["k"] = "Q", "T"
     df = pd.concat([q, t]).sort_values("timestamp", kind="stable").reset_index(drop=True)
     syms = set(config.SYMBOLS)
-    df = df[df.symbol.isin(syms)] if syms & set(df.symbol) else df
+    df = df[df.symbol.isin(syms)]
     rows = []
     for r in df.itertuples(index=False):
         if r.k == "Q":
@@ -43,6 +45,23 @@ def load():
 
 class Feed:
     def __init__(self, rows, speed, loop):
+        if not rows or not any(row["k"] == "Q" for _, _, row in rows):
+            raise ValueError("Replay requires quotes for at least one configured symbol")
+        if not math.isfinite(speed) or speed <= 0:
+            raise ValueError("Replay speed must be finite and positive")
+        if loop and rows[-1][0] <= rows[0][0]:
+            raise ValueError("Looping replay requires at least two distinct timestamps")
+        self.first_mid = {}
+        self.scale = {}
+        for ts, _, row in rows:
+            prices = (row["b"], row["a"]) if row["k"] == "Q" else (row["p"],)
+            sizes = (row["bs"], row["as"]) if row["k"] == "Q" else (row["q"],)
+            if not math.isfinite(ts) or not all(math.isfinite(v) and v > 0 for v in prices):
+                raise ValueError(f"Invalid price or timestamp at {ts}")
+            if not all(math.isfinite(v) and v >= 0 for v in sizes) or (row["k"] == "Q" and row["b"] > row["a"]):
+                raise ValueError(f"Invalid market data at {ts}")
+            if row["k"] == "Q":
+                self.first_mid.setdefault(row["s"], (row["b"] + row["a"]) / 2)
         self.rows, self.speed, self.loop_on = rows, speed, loop
         self.ctx = zmq.Context()
         self.sock = self.ctx.socket(zmq.PUB)
@@ -63,6 +82,13 @@ class Feed:
         """Pin data time vt to 'now' so future rows are scheduled relative to this moment."""
         self.vt0, self.wall0 = vt, time.perf_counter()
 
+    def rewind(self):
+        for sym, mid in self.last_px.items():
+            shock = 1 + self.offset_bp[sym] * 1e-4
+            self.scale[sym] = mid / (self.first_mid[sym] * shock)
+        self.i = 0
+        self._anchor(self.rows[0][0])
+
     def vt(self):
         if self.paused:
             return self.vt0
@@ -71,6 +97,7 @@ class Feed:
     # ------------------------------------------------------------------ operator commands
     def on_cmd(self, c):
         cmd, a = c.get("cmd"), c.get("args") or {}
+        applied = True
         if cmd == "pause" and not self.paused:
             self._anchor(self.vt())
             self.paused = True
@@ -85,8 +112,7 @@ class Feed:
             self._anchor(v)
             msg = f"speed {self.speed:g}x"
         elif cmd == "restart":
-            self.i = 0
-            self._anchor(self.rows[0][0])
+            self.rewind()
             msg = "rewound to start of file"
         elif cmd == "shock":
             bp = float(a.get("bp", 0))
@@ -101,14 +127,15 @@ class Feed:
             self.pending.clear()
             msg = "price offsets cleared"
         else:
+            applied = False
             msg = f"ignored '{cmd}'"
-        self.ctl.done(c, msg)
+        self.ctl.done(c, msg, applied=applied)
 
     # ------------------------------------------------------------------ publishing
     def publish(self, ts, topic, row):
         m = dict(row)                       # rows are reused every loop, never mutate them
         sym = m["s"]
-        f = 1 + self.offset_bp.get(sym, 0.0) * 1e-4
+        f = self.scale.get(sym, 1.0) * (1 + self.offset_bp.get(sym, 0.0) * 1e-4)
         if m["k"] == "Q":
             m["b"], m["a"] = m["b"] * f, m["a"] * f
             self.counts[sym][0] += 1
@@ -124,7 +151,7 @@ class Feed:
     def status(self, rate):
         span = self.rows[-1][0] - self.rows[0][0]
         return {"src": "feed", "pid": os.getpid(), "seq": self.seq, "rate": round(rate, 1), "loop": self.loop,
-                "progress": round((self.vt() - self.rows[0][0]) / span, 4), "speed": self.speed,
+                "progress": round((self.vt() - self.rows[0][0]) / span, 4) if span else 1.0, "speed": self.speed,
                 "paused": self.paused, "row": self.i, "rows": len(self.rows),
                 "data_ts": self.vt(), "span_s": span, "offset_bp": {s: round(v, 2) for s, v in self.offset_bp.items()},
                 "shocks": self.shocks, "counts": self.counts, "last_px": self.last_px,
@@ -154,8 +181,7 @@ class Feed:
                 print(f"[feed] end of data (loop {self.loop})", flush=True)
                 if not self.loop_on:
                     break
-                self.i = 0
-                self._anchor(self.rows[0][0])
+                self.rewind()
             t = time.time()
             if t >= stat_next:
                 rate = rate_cnt / max(1e-9, t - rate_t)

@@ -72,6 +72,7 @@ while True:
                       "maker_vol": a["maker_vol"], "taker_vol": a["taker_vol"], "open_orders": random.randint(0, 8),
                       "lat": {"md_ms": [0.2 if h else 45, 0.5 if h else 80], "think_ms": [0.05 if h else 3, 0.2 if h else 9],
                               "ord_ms": [0.1 if h else 30, 0.3 if h else 50], "t2t_ms": [0.4 if h else 80, 1 if h else 140]},
+                      "markout_pnl": {"5s": (0.4 if h else -1.1) * 1e-4 * a["volume"]},
                       "markout_bps": {"100ms": (0.3 if h else -0.5), "1s": (0.5 if h else -0.8), "5s": (0.4 if h else -1.1), "30s": (0.2 if h else -1.5)},
                       "state": {"z": round(random.gauss(0, 1), 3), "inv": 0.1, "mode": "quoting"}}
         wire.pub(tel, "TEL", {"t": time.time_ns(), "uptime_s": now - t0, "feed": {"msgs": nmsgs, "last_seq": seq, "gaps": 0},

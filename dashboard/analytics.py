@@ -82,11 +82,9 @@ def candles(q, seconds=180, bar="2s"):
 
 
 def attribution(a):
-    """Split an agent's PnL into: edge (5 s markout x volume: did the price move its way after it
-    traded?), fees (taker fees minus maker rebates) and market (everything else: holding inventory
+    """Split an agent's PnL into: edge (sum of matured 5 s fill markouts in dollars), fees (taker fees minus maker rebates) and market (everything else: holding inventory
     while the market moved, i.e. luck/beta)."""
-    mo5 = (a.get("markout_bps") or {}).get("5s") or 0.0
-    edge = mo5 * 1e-4 * (a.get("volume") or 0)
+    edge = (a.get("markout_pnl") or {}).get("5s", 0.0)
     fees = -(a.get("fees") or 0)
     return dict(edge=edge, fees=fees, market=(a.get("pnl") or 0) - edge - fees)
 

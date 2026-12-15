@@ -15,6 +15,7 @@ import os
 import sys
 import threading
 import time
+import uuid
 from collections import deque
 from pathlib import Path
 
@@ -23,7 +24,7 @@ import pandas as pd
 import streamlit as st
 import zmq
 
-from hftsim import config, wire
+from hftsim import config, control, wire
 
 QUOTE_WINDOW_S = 300.0      # bid/ask history kept per symbol (charts, lead-lag)
 JUMP_BPS, JUMP_WINDOW_S = 3.0, 0.3
@@ -32,10 +33,10 @@ BLOCK_USD = 75_000
 # streams each console subscribes to. TEL = exchange telemetry (carries every agent's heartbeat),
 # FEED = colocated market data, RELAY = market data after the WAN hop. md = where charts' quotes come from.
 ROLES = {"feed": dict(streams={"FEED": ("STAT",)}, md="FEED"),
-         "relay": dict(streams={"RELAY": ("Q.", "STAT")}, md="RELAY"),
+         "relay": dict(streams={"RELAY": ("Q.", "T.", "STAT")}, md="RELAY"),
          "exchange": dict(streams={"TEL": ("TEL", "FILL")}, md=None),
          "hft": dict(streams={"TEL": ("TEL", "FILL")}, md=None),
-         "retail": dict(streams={"TEL": ("TEL", "FILL"), "RELAY": ("Q.",)}, md="RELAY"),
+         "retail": dict(streams={"TEL": ("TEL", "FILL"), "RELAY": ("Q.", "T.")}, md="RELAY"),
          "all": dict(streams={"TEL": ("TEL", "FILL"), "FEED": ("Q.", "STAT"), "RELAY": ("Q.", "T.", "STAT")}, md="FEED")}
 
 
@@ -73,7 +74,7 @@ class Collector:
         # control bus: publish into the broker; nodes ack via their status (see hftsim/control.py)
         self.ctl_lock = threading.Lock()
         self.ctl_log = deque(maxlen=60)               # [t_s, target, cmd, args, id, by]
-        self.ctl_seen = set()
+        self.key = control.control_key()
         self.ctl_error = None
         self.ctl = zmq.Context.instance().socket(zmq.PUB)
         self.ctl.setsockopt(zmq.LINGER, 0)
@@ -84,19 +85,18 @@ class Collector:
     # ------------------------------------------------------------------ control bus
     def send(self, target, cmd, **args):
         """Publish one operator command to a node (target = feed / relay / exchange / agent name / ALL)."""
-        # ids are microsecond timestamps: unique across consoles without any coordination, and
-        # increasing, so "node acked id >= mine" means my command has been applied
         with self.ctl_lock:
-            cid = time.time_ns() // 1000
+            cid = uuid.uuid4().hex
             msg = {"id": cid, "cmd": cmd, "args": args, "t": time.time(), "by": self.console}
+            if self.key:
+                msg["signature"] = control.signature(f"CTL.{target}", msg, self.key)
             self.ctl.send_multipart([f"CTL.{target}".encode(), json.dumps(msg).encode()])
             self._log_cmd(target, msg)
         return True
 
     def _log_cmd(self, target, msg):
-        if msg["id"] in self.ctl_seen:
+        if any(c[4] == msg["id"] for c in self.ctl_log):
             return
-        self.ctl_seen.add(msg["id"])
         self.ctl_log.append([msg.get("t", time.time()), target, msg["cmd"], msg.get("args") or {}, msg["id"],
                              msg.get("by", "?")])
 
@@ -121,10 +121,9 @@ class Collector:
         out = []
         for t, tgt, cmd, args, cid, by in log:
             ack = acks.get(tgt) or {}
-            done = (ack.get("id") or 0) >= cid
+            receipt = next((r for r in ack.get("history", [ack]) if r.get("id") == cid), {})
             out.append(dict(t=t, target=tgt, cmd=cmd, args=args, by=by,
-                            status="applied" if done else "sent",
-                            reply=ack.get("msg") if ack.get("id") == cid else ""))
+                            status=receipt.get("status", "sent"), reply=receipt.get("msg", "")))
         return out
 
     # ------------------------------------------------------------------ thread

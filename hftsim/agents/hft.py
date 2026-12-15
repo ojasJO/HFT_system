@@ -69,11 +69,11 @@ class MarketMaker(Agent):
         fair = mid * (1 - skew * 1e-4)
         half = self.edge * (q["a"] - q["b"]) / 2
         self.fair[sym] = (fair, half / mid * 1e4, skew)
-        want = {"B": min(self.round_px(sym, fair - half, "B"), q["a"] - tick),
-                "S": max(self.round_px(sym, fair + half, "S"), q["b"] + tick)}
-        if inv > self.max_inv:
+        want = {"B": self.round_px(sym, min(fair - half, q["a"] - tick), "B"),
+                "S": self.round_px(sym, max(fair + half, q["b"] + tick), "S")}
+        if inv + self.notional > self.max_inv:
             want.pop("B")
-        if inv < -self.max_inv:
+        if inv - self.notional < -self.max_inv:
             want.pop("S")
         for side in ("B", "S"):
             cur = self.live.get((sym, side))
@@ -89,7 +89,7 @@ class MarketMaker(Agent):
                 self.cancel(cur[0])
                 self.requotes[sym] = self.requotes.get(sym, 0) + 1
             self.why = f"{'requote' if alive else 'quote'} fair {fair:.6g} skew {skew:+.2f}bp"
-            cid = self.order(sym, side, self.notional / mid, want[side])
+            cid = self.order(sym, side, self.notional / mid, want[side], position_limit=self.max_inv)
             self.live[(sym, side)] = (cid, want[side])
 
     def reset(self):
@@ -163,10 +163,10 @@ class LatencyArb(Agent):
             self.why = f"entry: exp {exp:+.2f}bp vs cost {cost:.2f}bp"
             side = "B" if exp > 0 else "S"
             px = aq["a"] * 1.0001 if side == "B" else aq["b"] * 0.9999   # marketable, 1 bp protection
-            self.order(alt, side, self.notional / aq["mid"], self.round_px(alt, px, "S" if side == "B" else "B"),
+            cid = self.order(alt, side, self.notional / aq["mid"], self.round_px(alt, px, "S" if side == "B" else "B"),
                        tif="IOC")
-            self.trades[alt] = dict(side=side, t=time.time(), mid0=aq["mid"], exp_bps=exp)
-            self.entries += 1
+            self.trades[alt] = dict(side=side, t=time.time(), mid0=aq["mid"], exp_bps=exp, entry=cid,
+                                    exit=None, bought=0.0, sold=0.0, entered=0.0, closed=0.0, retry=0.0)
         self.signal(f"TRIGGER BTC {mv:+.2f}bp/{self.window * 1e3:.0f}ms | " + " | ".join(notes))
 
     def on_timer(self, now):
@@ -177,21 +177,28 @@ class LatencyArb(Agent):
         tr = self.trades.get(alt)
         if tr is None or self.open_orders(alt):
             return
-        if abs(self.pos[alt]) < 1e-12:          # IOC missed (or already closed): forget it
-            if now - tr["t"] > 0.05:
-                del self.trades[alt]
+        remaining = tr["entered"] - tr["closed"]
+        if remaining < 0.5e-8:
+            if tr["entered"]:
+                cap = (tr["sold"] - tr["bought"]) / (tr["bought"] if tr["side"] == "B" else tr["sold"]) * 1e4
+                self.captured.append(cap)
+                self.last_cap[alt] = round(cap, 2)
+                self.signal(f"EXIT {alt} filled, captured {cap:+.2f}bp before fees")
+            del self.trades[alt]
             return
         moved = (self.mid(alt) / tr["mid0"] - 1) * 1e4
-        caught = moved / tr["exp_bps"]
-        if caught >= self.catchup or now - tr["t"] >= self.max_hold:
-            reason = f"caught up {caught:.0%}" if caught >= self.catchup else f"timeout {self.max_hold:g}s ({caught:.0%})"
-            self.why = "exit: " + reason
-            self.market(alt, "S" if self.pos[alt] > 0 else "B", abs(self.pos[alt]))
-            cap = moved if tr["side"] == "B" else -moved
-            self.captured.append(cap)
-            self.last_cap[alt] = round(cap, 2)
-            self.signal(f"EXIT   {alt} {reason}, held {(now - tr['t']) * 1e3:.0f}ms, captured {cap:+.2f}bp")
-            del self.trades[alt]
+        if (tr["exit"] or moved / tr["exp_bps"] >= self.catchup or now - tr["t"] >= self.max_hold) and now >= tr["retry"]:
+            self.why = "close lead-lag position"
+            tr["exit"] = self.market(alt, "S" if tr["side"] == "B" else "B", remaining)
+            tr["retry"] = now + 0.1
+
+    def on_fill(self, r):
+        tr = self.trades.get(r["s"])
+        if tr and r["cid"] in (tr["entry"], tr["exit"]):
+            if r["cid"] == tr["entry"] and not tr["entered"]:
+                self.entries += 1
+            tr["entered" if r["cid"] == tr["entry"] else "closed"] += r["qty"]
+            tr["bought" if r["side"] == "B" else "sold"] += r["qty"] * r["px"]
 
     def reset(self):
         self.trades.clear()
@@ -242,12 +249,19 @@ class StatArb(Agent):
         self.notional, self.min_obs, self.z_in, self.z_out = notional, min_obs, z_in, z_out
         self.samples = {s: deque(maxlen=window) for s in config.SYMBOLS}
         self.legs = {}            # alt -> (alt_qty, btc_qty) signed
+        self.pair_orders = {}
+        self.targets = {}
+        self.closing = set()
+        self.opened = set()
         self.z = {}
         self.beta = {}
         self.round_trips = 0
         self.spread_sd = {}       # alt -> spread std dev, bp
 
     def on_timer(self, now):
+        self.pair_orders = {cid: owner for cid, owner in self.pair_orders.items() if cid in self.open}
+        for alt in list(self.legs):
+            self._manage_pair(alt)  # partial fills still need attention on a flat price series
         if any(self.mid(s) is None for s in config.SYMBOLS):
             return
         for s in config.SYMBOLS:
@@ -272,30 +286,56 @@ class StatArb(Agent):
 
     def _trade(self, alt, z, beta):
         if alt in self.legs:
-            if abs(z) < self.z_out:
-                qa, qb = self.legs.pop(alt)
-                self.why = f"pair exit {alt[:3]} z={z:+.2f}"
-                self.market(alt, "S" if qa > 0 else "B", abs(qa))
-                self.why = f"pair exit hedge leg"
-                self.market(config.LEADER, "S" if qb > 0 else "B", abs(qb))
-                self.round_trips += 1
-                self.signal(f"EXIT   {alt[:3]}/BTC z={z:+.2f} inside {self.z_out:g}: close both legs")
+            self._manage_pair(alt, exit_signal=abs(z) <= self.z_out)
             return
         if abs(z) < self.z_in:
             return
-        sgn = -1 if z > 0 else 1                      # z>0: alt rich -> sell alt, buy BTC
-        qa = sgn * self.notional / self.mid(alt)
-        qb = -sgn * beta * self.notional / self.mid(config.LEADER)
-        self.why = f"pair entry {alt[:3]} z={z:+.2f}"
-        self.market(alt, "B" if qa > 0 else "S", abs(qa))
-        self.why = f"hedge leg beta={beta:.3f}"
-        self.market(config.LEADER, "B" if qb > 0 else "S", abs(qb))
-        self.legs[alt] = (qa, qb)
-        self.signal(f"ENTRY  {alt[:3]}/BTC z={z:+.2f} beyond {self.z_in:g}: {'SELL' if qa < 0 else 'BUY'} "
-                    f"{alt[:3]}, {'BUY' if qb > 0 else 'SELL'} {abs(qb):.4f} BTC (beta {beta:.3f})")
+        notional = -self.notional if z > 0 else self.notional
+        target = [round(notional / self.mid(alt), 8), round(-beta * notional / self.mid(config.LEADER), 8)]
+        if not all(target):
+            return
+        self.targets[alt] = target
+        self.legs[alt] = [0.0, 0.0]
+        self.signal(f"ENTRY {alt}/BTC z={z:+.2f}, beta={beta:.3f}")
+        self._send_pair(alt, target)
+
+    def _manage_pair(self, alt, exit_signal=False):
+        if any(cid in self.open for cid, owner in self.pair_orders.items() if owner == alt):
+            return
+        legs = self.legs[alt]
+        if all(abs(q) < 0.5e-8 for q in legs):
+            if alt in self.opened:
+                self.round_trips += 1
+            self.signal(f"{alt} pair settled")
+            del self.legs[alt], self.targets[alt]
+            self.opened.discard(alt)
+            self.closing.discard(alt)
+            return
+        complete = all(abs(f - target) < 0.5e-8 for f, target in zip(legs, self.targets[alt]))
+        if complete:
+            self.opened.add(alt)
+        if exit_signal or not complete or alt in self.closing:
+            self.closing.add(alt)
+            self._send_pair(alt, [-q for q in legs])
+
+    def _send_pair(self, alt, quantities):
+        for sym, q in zip((alt, config.LEADER), quantities):
+            if abs(q) >= 0.5e-8:
+                self.why = f"{alt} pair {'exit' if alt in self.closing else 'entry'}"
+                cid = self.market(sym, "B" if q > 0 else "S", abs(q))
+                self.pair_orders[cid] = alt
+
+    def on_fill(self, r):
+        alt = self.pair_orders.get(r["cid"])
+        if alt:
+            self.legs[alt][int(r["s"] == config.LEADER)] += r["qty"] if r["side"] == "B" else -r["qty"]
 
     def reset(self):
         self.legs.clear()
+        self.targets.clear()
+        self.closing.clear()
+        self.opened.clear()
+        self.pair_orders.clear()
 
     def detail(self):
         b = self.samples[config.LEADER]

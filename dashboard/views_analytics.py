@@ -135,9 +135,10 @@ def market(tel):
         n = [f'BTC leads <b class="amb">{best[1][:3]}</b> by <b class="w">{best[2]} ms</b> (ρ {best[0]:.2f}); a 4 bp BTC jump'
              f' implies <b class="w">{best[3] * 4:+.1f} bp</b> in {best[1][:3]} before its quote moves.' if best else
              "Lead-lag needs ~10 s of data.",
-             (f'Our book on {sym[:3]}: {len(inter["bids"])}×bid / {len(inter["asks"])}×ask levels; best internal '
-              f'is inside the outside spread → aggressive flow trades with the market maker, not the street.'
-              if inter["bids"] and inter["asks"] else f"No internal quotes on {sym[:3]} right now (MM paused or flat)."),
+             (f'Internal best bid {inter["bids"][0][0]:g} vs outside {syms[sym]["bid"]:g}. '
+              if inter["bids"] else 'No internal bid. ') +
+             (f'Internal best ask {inter["asks"][0][0]:g} vs outside {syms[sym]["ask"]:g}.'
+              if inter["asks"] else 'No internal ask.'),
              f'Retail sees this screen ~{an.pctl(C.latency()["relay"], 50) or 0:.0f} ms late; HFT ~'
              f'{an.pctl(C.latency()["colo"], 50) or 0:.1f} ms.']
         panel("ANALYST NOTES", notes(n))
@@ -181,7 +182,7 @@ def participants(tel):
     panel("PARTICIPANT BLOTTER  ·  P&L ATTRIBUTION",
           table(["PARTICIPANT", "TIER", "STRATEGY", "P&L $", "EDGE $", "FEES $", "MARKET $", "VOLUME", "$/1M",
                  "FILLS", "ORDERS", "CXL/FILL", "MAKER", "GROSS", "NET POS", "MKO 1s", "T2T ms"], rows, left=(0, 1, 2)),
-          "EDGE = 5s markout × vol (skill)   MARKET = inventory × price moves (luck)")
+          "EDGE = matured 5s markout dollars   MARKET = remaining P&L after edge and fees")
 
     c1, c2 = st.columns([3, 2])
     with c1:

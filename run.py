@@ -12,6 +12,7 @@ To split across laptops, run the individual modules with HFT_FEED_HOST / HFT_REL
 HFT_EXCH_HOST / HFT_CTRL_HOST pointing at the right machines (see README).
 """
 import argparse
+import math
 import os
 import subprocess
 import sys
@@ -26,7 +27,7 @@ PY = sys.executable
 
 def streamlit(port):
     return [PY, "-m", "streamlit", "run", "dashboard/app.py", "--server.headless", "true",
-            "--server.port", str(port), "--server.address", config.BIND_HOST,
+            "--server.port", str(port), "--server.address", "127.0.0.1",
             "--server.fileWatcherType", "none", "--server.runOnSave", "false"]
 
 
@@ -61,33 +62,40 @@ def main():
     ap.add_argument("--only", nargs="*", help="subset of components to start")
     a = ap.parse_args()
 
-    if not (config.DATA_DIR / "quotes.csv").exists():
-        print("no data yet -> generating synthetic market")
-        subprocess.run([PY, "-m", "hftsim.datagen"], check=True, cwd=config.ROOT)
-
     comps = components(a.speed, a.all_in_one)
     names = a.only or [n for n in comps if not (a.no_dashboard and n.startswith("ui"))]
+    if set(names) - comps.keys() or len(names) != len(set(names)):
+        ap.error("--only requires unique known component names")
+    if "feed" in names:
+        if not math.isfinite(a.speed) or a.speed <= 0:
+            ap.error("--speed must be finite and positive")
+        directory = config.market_data_dir()
+        files = [directory / n for n in ("quotes.csv", "trades.csv")]
+        if not any(f.exists() for f in files) and directory == config.DATA_DIR:
+            subprocess.run([PY, "-m", "hftsim.datagen"], check=True, cwd=config.ROOT)
+        elif not all(f.is_file() for f in files):
+            ap.error(f"Incomplete market data in {directory}. Both quotes.csv and trades.csv are required.")
     config.LOG_DIR.mkdir(exist_ok=True)
     procs = {}
     # control bus, exchange and relay first so nobody misses the start of the feed; consoles last
     order = lambda n: (3 if n.startswith("ui") else {"ctlbus": -1, "exchange": 0, "relay": 1, "feed": 2.5}.get(n, 2))
-    for n in sorted(names, key=order):
-        cmd, env = comps[n]
-        log = open(config.LOG_DIR / f"{n}.log", "w")
-        procs[n] = subprocess.Popen(cmd, cwd=config.ROOT, stdout=log, stderr=subprocess.STDOUT,
-                                    env={**os.environ, **env})
-        print(f"started {n:<15} pid {procs[n].pid:<6} {url(n) if n.startswith('ui') else ''}")
-        time.sleep(0.15 if n.startswith("ui") else 0.3)
-    uis = [n for n in procs if n.startswith("ui")]
-    if uis and not a.no_browser:
-        print("\nopening one browser tab per console ...")
-        time.sleep(5)   # give the streamlit servers a moment to start listening
-        for i, n in enumerate(uis):
-            webbrowser.open(url(n), new=1 if i == 0 else 2)   # first one in a new window, the rest as tabs
-            time.sleep(0.4)
-    print("Ctrl+C to stop\n")
-    reported = set()
     try:
+        for n in sorted(names, key=order):
+            cmd, env = comps[n]
+            with open(config.LOG_DIR / f"{n}.log", "w") as log:
+                procs[n] = subprocess.Popen(cmd, cwd=config.ROOT, stdout=log, stderr=subprocess.STDOUT,
+                                            env={**os.environ, **env})
+            print(f"started {n:<15} pid {procs[n].pid:<6} {url(n) if n.startswith('ui') else ''}")
+            time.sleep(0.15 if n.startswith("ui") else 0.3)
+        uis = [n for n in procs if n.startswith("ui")]
+        if uis and not a.no_browser:
+            print("\nopening one browser tab per console ...")
+            time.sleep(5)   # give the streamlit servers a moment to start listening
+            for i, n in enumerate(uis):
+                webbrowser.open(url(n), new=1 if i == 0 else 2)   # first one in a new window, the rest as tabs
+                time.sleep(0.4)
+        print("Ctrl+C to stop\n")
+        reported = set()
         while True:
             time.sleep(1)
             for n, p in procs.items():

@@ -26,9 +26,12 @@ class RetailMomentum(Agent):
 
     def on_timer(self, now):
         for sym, t in list(self.exit_at.items()):
-            if now >= t and abs(self.pos[sym]) > 1e-12:
-                self.market(sym, "S" if self.pos[sym] > 0 else "B", abs(self.pos[sym]))
+            if self.open_orders(sym):
+                continue
+            if abs(self.pos[sym]) < 0.5e-8:
                 del self.exit_at[sym]
+            elif now >= t:
+                self.market(sym, "S" if self.pos[sym] > 0 else "B", abs(self.pos[sym]))
         if random.random() > self.trade_prob or not self.quotes:
             return
         sym = random.choice(list(self.quotes))
@@ -67,10 +70,10 @@ class RetailDipBuyer(Agent):
             m = self.mid(sym)
             q = self.notional / m
             inv = self.pos[sym] * m
-            if inv < self.max_pos:
-                self.order(sym, "B", q, self.round_px(sym, m * (1 - self.offset_bps * 1e-4), "B"))
-            if inv > -self.max_pos:
-                self.order(sym, "S", q, self.round_px(sym, m * (1 + self.offset_bps * 1e-4), "S"))
+            if inv + self.notional <= self.max_pos:
+                self.order(sym, "B", q, self.round_px(sym, m * (1 - self.offset_bps * 1e-4), "B"), position_limit=self.max_pos)
+            if inv - self.notional >= -self.max_pos:
+                self.order(sym, "S", q, self.round_px(sym, m * (1 + self.offset_bps * 1e-4), "S"), position_limit=self.max_pos)
 
     def state(self):
         return {"resting": len(self.open), "offset_bps": self.offset_bps,
@@ -92,6 +95,7 @@ class InstitutionalTWAP(Agent):
         self.parent_notional, self.slices, self.sym_cycle = parent_notional, slices, sym_cycle
         self.parent = None
         self.n_parents = 0
+        self.completed = 0
         self.last_shortfall = None
         self.done_parents = deque(maxlen=12)   # finished parents, newest last
 
@@ -101,7 +105,7 @@ class InstitutionalTWAP(Agent):
             return
         side = "B" if (self.n_parents // len(self.sym_cycle)) % 2 == 0 else "S"
         self.parent = dict(s=sym, side=side, arrival=self.mid(sym), left=self.slices, n=self.slices,
-                           child_qty=self.parent_notional / self.mid(sym) / self.slices,
+                           child_qty=round(self.parent_notional / self.mid(sym) / self.slices, 8), children=set(),
                            filled=0.0, cost=0.0, t0=time.time(), id=self.n_parents + 1)
         self.signal(f"parent #{self.n_parents + 1} {'BUY' if side == 'B' else 'SELL'} ${self.parent_notional:,.0f} "
                     f"{sym} over {self.slices} slices, arrival {self.parent['arrival']:,.2f}")
@@ -113,12 +117,14 @@ class InstitutionalTWAP(Agent):
         p = self.parent
         if p["left"] > 0:
             self.why = f"parent #{p['id']} slice {p['n'] - p['left'] + 1}/{p['n']}"
-            self.market(p["s"], p["side"], p["child_qty"])
+            p["children"].add(self.market(p["s"], p["side"], p["child_qty"]))
             p["left"] -= 1
-        elif not self.open_orders(p["s"]):
+        elif p["children"].isdisjoint(self.open):
             self.last_shortfall = self.shortfall()
-            self.done_parents.append(self._parent_row(p, "DONE"))
+            status = "DONE" if abs(p["filled"] - p["n"] * p["child_qty"]) < 0.5e-8 else "INCOMPLETE"
+            self.done_parents.append(self._parent_row(p, status))
             self.n_parents += 1
+            self.completed += status == "DONE"
             self.parent = None
 
     def reset(self):
@@ -141,7 +147,7 @@ class InstitutionalTWAP(Agent):
 
     def on_fill(self, r):
         p = self.parent
-        if p and r["s"] == p["s"]:
+        if p and r["cid"] in p["children"]:
             p["filled"] += r["qty"]
             p["cost"] += r["qty"] * r["px"]
 
@@ -156,9 +162,9 @@ class InstitutionalTWAP(Agent):
     def state(self):
         p = self.parent or {}
         return {"parent": f"{p.get('side', '-')} {p.get('s', '-')}",
-                "progress_pct": round(100 * (1 - p["left"] / p["n"])) if p else 0,
+                "progress_pct": round(100 * (p["filled"] / (p["child_qty"] * p["n"]))) if p else 0,
                 "shortfall_bps": self.shortfall(), "last_parent_shortfall_bps": self.last_shortfall,
-                "parents_done": self.n_parents}
+                "parents_done": self.completed}
 
 
 AGENTS = [RetailMomentum, RetailDipBuyer, InstitutionalTWAP]

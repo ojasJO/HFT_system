@@ -5,3 +5,6 @@ logs/
 data/*.csv
 .ipynb_checkpoints/
 CONTEXT.md
+
+data/active-recording
+data/capture-*/
