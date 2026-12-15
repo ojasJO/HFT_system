@@ -143,6 +143,31 @@ Code layout:
 * `ui.py`: the look (palette per node type, title bars, panels, key/value tables, log consoles, charts).
 * `app.py`: single-node mode (`HFT_CONSOLE`) or the all-in-one session list, and page routing.
 
+## Backtest and results
+`hftsim/backtest.py` runs the same exchange and agent code in one process on a **simulated clock**:
+sockets become direct calls, every network hop (colocated feed, the relay's delay and jitter, the
+exchange's gateway latency) is an event in a time-ordered queue, and the market is generated from the
+seed. A run is fully determined by its seed: same fills, same P&L, on any machine (checked in CI,
+`tests/test_backtest.py`).
+
+```powershell
+.venv\Scripts\python -m hftsim.backtest --seed 3 --minutes 5 --hft-gw-ms 20
+```
+
+`research/experiments.py` sweeps latency over 8 paired seeds. Findings, with the full tables and
+caveats in **[research/RESULTS.md](research/RESULTS.md)**:
+
+* The **market maker** is the most latency-sensitive participant: going from 0.1 ms to 1 ms costs it
+  ~$580 per 5 min (paired, ~5 standard errors) and it loses money from about 20 ms, because its
+  stale quotes get picked off (1 s markout +0.17 bps → −0.82 bps at 50 ms).
+* The **latency arb** is flat up to ~20 ms, then falls off a cliff as its latency approaches the
+  150-400 ms lead-lag it trades (half at 200 ms, ~nothing at 400 ms): speed is worth paying for
+  only relative to how fast the signal decays.
+* **Retail data delay** up to 250 ms had no measurable effect on retail fills in this model (a null
+  result; RESULTS.md explains why and what would change it).
+
+![latency sweeps](research/latency_sweeps.png)
+
 ## Matching engine performance
 `bench/bench_matching.py` drives the exchange's order handler directly (no sockets, no gateway delay)
 with a seeded random flow: passive limit orders, cancels and marketable IOCs, internal liquidity only,
