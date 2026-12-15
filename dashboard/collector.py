@@ -10,6 +10,7 @@ accessors, so the UI never blocks on the network. Also turns raw data into an AL
 It also talks to the control bus (see hftsim/control.py): `send(target, cmd, **args)` publishes an
 operator command, and `commands()` lists recent commands from any console with the node's reply.
 """
+import datetime
 import json
 import os
 import sys
@@ -29,6 +30,7 @@ from hftsim import config, control, wire
 QUOTE_WINDOW_S = 300.0      # bid/ask history kept per symbol (charts, lead-lag)
 JUMP_BPS, JUMP_WINDOW_S = 3.0, 0.3
 BLOCK_USD = 75_000
+LOCAL_TZ = datetime.datetime.now().astimezone().tzinfo
 
 # streams each console subscribes to. TEL = exchange telemetry (carries every agent's heartbeat),
 # FEED = colocated market data, RELAY = market data after the WAN hop. md = where charts' quotes come from.
@@ -271,7 +273,8 @@ class Collector:
             q = list(self.quotes.get(sym, ()))
         df = pd.DataFrame(q, columns=["t", "bid", "ask"])
         df["mid"] = (df.bid + df.ask) / 2
-        df["t"] = pd.to_datetime(df.t, unit="ns")
+        # local wall-clock time (naive), so chart axes match every other clock on the screen
+        df["t"] = pd.to_datetime(df.t, unit="ns", utc=True).dt.tz_convert(LOCAL_TZ).dt.tz_localize(None)
         return df
 
     def mid_at(self, sym, t_ns):
