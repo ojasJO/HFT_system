@@ -20,10 +20,10 @@ DT = 0.010  # 10 ms grid
 
 
 def generate(minutes=10.0, seed=7, vol_bps_s=2.5, jump_every_s=6.0, jump_bps=12.0,
-             half_spread_bps=1.2, min_move_bps=0.25, trade_rate=4.0):
+             half_spread_bps=1.2, min_move_bps=0.25, trade_rate=4.0, t0=None):
     rng = np.random.default_rng(seed)
     n = int(minutes * 60 / DT)
-    t0 = time.time()
+    t0 = time.time() if t0 is None else t0     # the backtest passes a fixed start so runs repeat exactly
     ts = t0 + np.arange(n) * DT
 
     sig = vol_bps_s * 1e-4 * np.sqrt(DT)
