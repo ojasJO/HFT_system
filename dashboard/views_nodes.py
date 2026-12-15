@@ -80,7 +80,7 @@ def services(tel, f, r, s, lat):
         out.append(("colo-a", "feedd", stt, f.get("t"), f"{stt} - {'PAUSED' if f.get('paused') else 'publishing'} "
                     f"{f.get('rate', 0):,.0f} msg/s, seq {f.get('seq', 0):,}, replay {f.get('speed', 1):g}x, "
                     f"{f.get('progress', 0) * 100:.1f}% of capture"))
-        p50, p99 = an.pctl(lat["colo"], .5), an.pctl(lat["colo"], .99)
+        p50, p99 = an.pctl(lat["colo"], 50), an.pctl(lat["colo"], 99)
         out.append(("colo-a", "md latency colo", "PENDING" if p99 is None else "OK" if p99 < 5 else "WARNING", f.get("t"),
                     f"feed -> colo p50 {fmt(p50, '{:.3f}')} ms, p99 {fmt(p99, '{:.3f}')} ms"))
     if not s.get("TEL"):
@@ -101,7 +101,7 @@ def services(tel, f, r, s, lat):
                     f"{stt} - link {'DOWN %ss' % r['outage_s'] if r.get('outage_s') else 'up'}, "
                     f"fwd {r.get('rate', 0):,.0f} msg/s, lost {r.get('dropped', 0):,} ({loss:.2%}), "
                     f"queue {r.get('queue', 0)}, hold p50 {fmt(held[0], '{:.1f}')} ms"))
-        p50, p99 = an.pctl(lat["relay"], .5), an.pctl(lat["relay"], .99)
+        p50, p99 = an.pctl(lat["relay"], 50), an.pctl(lat["relay"], 99)
         out.append(("wan-b", "md latency wan", "PENDING" if p99 is None else "OK" if p99 < 250 else "WARNING", r.get("t"),
                     f"feed -> client p50 {fmt(p50, '{:.1f}')} ms, p99 {fmt(p99, '{:.1f}')} ms"))
     for n, a in sorted(ags.items(), key=lambda kv: (MACHINE.get(kv[0], "z"), kv[0])):
@@ -392,7 +392,7 @@ def relay_watch():
     held = r.get("held_ms") or [None, None]
     L.append(f'$ {span("relayd --stats", "w")}')
     L.append(f' hold on link    p50 {fmt(held[0], "{:7.2f}")} ms   p99 {fmt(held[1], "{:7.2f}")} ms')
-    L.append(f' feed -> client  p50 {fmt(an.pctl(lat, .5), "{:7.2f}")} ms   p99 {fmt(an.pctl(lat, .99), "{:7.2f}")} ms'
+    L.append(f' feed -> client  p50 {fmt(an.pctl(lat, 50), "{:7.2f}")} ms   p99 {fmt(an.pctl(lat, 99), "{:7.2f}")} ms'
              f'   n={len(lat):,} (10 s)')
     L.append(f' loss            {r["dropped"] / max(1, r["received"]):.3%}     ordering FIFO')
     L.append("")

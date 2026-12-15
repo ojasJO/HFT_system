@@ -90,6 +90,7 @@ def attribution(a):
 
 
 def pctl(v, q):
+    """q is in percent (0-100), like numpy."""
     return float(np.percentile(v, q)) if len(v) else None
 
 
