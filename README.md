@@ -2,14 +2,30 @@
 
 [![tests](https://github.com/ojasJO/HFT_system/actions/workflows/tests.yml/badge.svg)](https://github.com/ojasJO/HFT_system/actions/workflows/tests.yml)
 
-A small but complete electronic market, built to show *why* speed matters. A feed server replays
-market data, a relay forwards it to remote clients over a simulated WAN link, an exchange matches
-orders, and two kinds of trading clients compete: slow **retail** clients and colocated
-**high-frequency** clients. A Streamlit dashboard shows what is happening and who is making money
-from whom.
+A small but complete electronic market, built to show *why* speed matters and *to whom*. A feed
+server replays market data, a relay carries it to remote clients over a WAN link, an exchange matches
+orders, and slow **retail** clients compete with colocated **high-frequency** clients (a market
+maker, a latency arbitrageur, a pairs trader). Every machine has its own operator console, and the
+same code runs as live processes, as Docker containers with real network delay, or as a seeded
+backtest for experiments.
 
-Everything is plain Python + ZeroMQ, one process per component, so the parts can also run on
-different laptops.
+Plain Python + ZeroMQ, one process per node.
+
+**Highlights**
+* **Matching engine:** price-time order book of per-level FIFO queues, ~118k orders/s with a p99 of
+  32 µs, flat from 1k to 50k resting orders (50-100x the first version, same fills). Checked by
+  randomized tests against a reference book in CI.
+* **Real network:** in Docker each node is a container; the WAN path is shaped by the kernel with
+  `tc netem`, which exposes TCP head-of-line blocking (40 ms setting → 59 ms median).
+* **Reproducible experiments:** one seed = one exact run. Latency sweeps show the market maker
+  loses ~$580 per 5 min going from 0.1 to 1 ms and turns unprofitable around 20 ms, while the
+  latency arb only fades as its latency approaches the 150-400 ms lead-lag it trades
+  ([research/RESULTS.md](research/RESULTS.md)).
+* **11 operator consoles**, each looking like the software that machine would actually run.
+
+![market maker engineering console](docs/img/hft_mm.png)
+*The market maker's engineering console: latency percentiles and tick-to-trade histogram, order flow,
+risk, its quotes against the market on four books, every order's lifecycle, and why it acted.*
 
 ```
                       colocated (~0.4 ms)
@@ -34,6 +50,7 @@ py -3.11 -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 .venv\Scripts\python run.py          # generates data if missing, starts everything
 ```
+or, with Docker, every node in its own container: `docker compose up --build` (see below).
 It opens one browser tab per machine (ports 8501-8511, see below). Logs are in `logs/`.
 `python run.py --help` for options (`--speed 2` replays twice as fast, `--all-in-one` gives a single
 console with a session list instead, `--only ctlbus feed ui-feed` starts a subset).
@@ -119,6 +136,16 @@ loopback (`127.0.0.1`); see "Running across laptops" to split it for real.
 | 8508, 8509 | client-1/2 | retail_momo / retail_dips | broker web app: watchlist (prices as received through the relay), chart, positions, orders, order ticket, trading bot on/off + settings | ticket, cancel, exit all, bot settings |
 | 8510 | client-3 | inst_twap | EMS desktop app: parent orders with progress and slippage vs arrival, child orders, market & positions | stop/start algos, algo settings, manual DMA order |
 | 8511 | research | market, participants, cost & toxicity, infrastructure | post-trade analysis charts | - |
+
+### What each machine sees
+
+| | |
+|:---:|:---:|
+| ![noc](docs/img/noc.png) **noc**: monitoring page for every service | ![exchange](docs/img/exchange.png) **match01**: the exchange's market operations app |
+| ![feed](docs/img/feed.png) **feedd**: the replay daemon in tmux, with an admin shell | ![relay](docs/img/relay.png) **relayd**: WAN link stats, netem, forward/drop logs |
+| ![latency arb](docs/img/hft_latarb.png) **hft_latarb**: lead-lag signal board, captures, order journal | ![stat arb](docs/img/hft_statarb.png) **hft_statarb**: pair z-scores, hedge legs |
+| ![retail](docs/img/retail_momo.png) **retail_momo**: a broker web app, prices as they arrive through the relay | ![twap](docs/img/inst_twap.png) **inst_twap**: execution management, parent/child orders, slippage |
+| ![research](docs/img/research.png) **research**: post-trade analysis | |
 
 The HFT numbers are measured by the agents themselves (`hftsim/agents/base.py`, `engineering()`):
 every order records the feed send time of the event that caused it, when the agent received that
