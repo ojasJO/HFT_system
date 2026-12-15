@@ -7,17 +7,19 @@ HOST = '127.0.0.1'
 PORT = '5555'
 REPLAY_SPEED_FACTOR = 1
 
-SCRIPT_DIR = Path(__file__).parent
-TRADES_FILE = SCRIPT_DIR / '../data/trades.csv'
-QUOTES_FILE = SCRIPT_DIR / '../data/quotes.csv'
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from hftsim.config import market_data_dir
+
 
 def main():
     print("--- Market Data Server ---")
     
     print("Loading and preparing market data...")
     try:
-        trades_df = pd.read_csv(TRADES_FILE)
-        quotes_df = pd.read_csv(QUOTES_FILE)
+        directory = market_data_dir()
+        trades_df = pd.read_csv(directory / "trades.csv")
+        quotes_df = pd.read_csv(directory / "quotes.csv")
     except FileNotFoundError as e:
         print(f"Error: Data file not found. {e}")
         return

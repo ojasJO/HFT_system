@@ -92,12 +92,13 @@ def trading_engine_worker(app_instance):
                             if dist[u] + weight < dist[v]:
                                 dist[v] = dist[u] + weight; heapq.heappush(pq, (dist[v], v))
                     
-                    min_dist_node = min(dist, key=dist.get); max_dist_node = max(dist, key=dist.get)
-                    
-                    if dist[min_dist_node] < dist[max_dist_node] and current_inventory > 0:
-                        votes['SELL'] += 1
-                    elif dist[max_dist_node] < dist[min_dist_node] and current_inventory == 0:
-                        votes['BUY'] += 1
+                    reachable = [p for p, d in dist.items() if p != start_node and np.isfinite(d)]
+                    if reachable:
+                        next_price = min(reachable, key=dist.get)
+                        if next_price > start_node and current_inventory == 0:
+                            votes['BUY'] += 1
+                        elif next_price < start_node and current_inventory > 0:
+                            votes['SELL'] += 1
             
             if params['ml_enabled'] and len(price_history[symbol]) >= 50:
                 series = pd.Series(list(price_history[symbol]))

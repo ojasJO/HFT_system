@@ -74,12 +74,15 @@ def trading_engine_worker(app_instance):
                 pair_hist = pair_hist.ffill().iloc[-DATA_HISTORY_LEN:]
                 
                 s1, s2 = PAIRS_TRADING_SYMBOLS
-                if s1 in pair_hist.columns and s2 in pair_hist.columns and len(pair_hist) > params['pairs_window']:
-                    ratio = pair_hist[s1] / pair_hist[s2]
-                    z_score = (ratio.iloc[-1] - ratio.mean()) / ratio.std()
+                if s1 in pair_hist.columns and s2 in pair_hist.columns and 2 <= params['pairs_window'] <= len(pair_hist):
+                    window = pair_hist.tail(params['pairs_window'])
+                    ratio = (window[s1] / window[s2]).dropna()
+                    sd = ratio.std()
+                    z_score = (ratio.iloc[-1] - ratio.mean()) / sd if sd > 0 else 0.0
+                    direction = 1 if symbol == s1 else -1
                     app_instance.pairs_z_score = z_score
-                    if z_score > params['pairs_threshold']: votes -= 1
-                    if z_score < -params['pairs_threshold']: votes += 1
+                    if z_score > params['pairs_threshold']: votes -= direction
+                    if z_score < -params['pairs_threshold']: votes += direction
 
             if abs(votes) >= params['vote_threshold']:
                 signal_type = "BUY" if votes > 0 else "SELL"

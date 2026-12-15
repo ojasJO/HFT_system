@@ -267,16 +267,13 @@ def trading_engine_worker(app_instance):
                     # INTEGRATION: Call the new Dijkstra function
                     dist = dijkstra_with_fib_heap(graph_nodes, start_node)
                     
-                    # Filter out infinite distances before finding min/max
-                    finite_dist = {k: v for k, v in dist.items() if v != float('inf')}
-                    if len(finite_dist) > 1:
-                        min_dist_node = min(finite_dist, key=finite_dist.get)
-                        max_dist_node = max(finite_dist, key=finite_dist.get)
-                        
-                        if finite_dist[min_dist_node] < finite_dist[max_dist_node] and current_inventory > 0:
-                            votes['SELL'] += 1
-                        elif finite_dist[max_dist_node] < finite_dist[min_dist_node] and current_inventory == 0:
+                    reachable = [p for p, d in dist.items() if p != start_node and np.isfinite(d)]
+                    if reachable:
+                        next_price = min(reachable, key=dist.get)
+                        if next_price > start_node and current_inventory == 0:
                             votes['BUY'] += 1
+                        elif next_price < start_node and current_inventory > 0:
+                            votes['SELL'] += 1
 
             # ... (Other strategies remain unchanged) ...
             if params['ml_enabled'] and len(price_history[symbol]) >= 50:
