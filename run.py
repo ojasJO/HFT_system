@@ -27,7 +27,7 @@ PY = sys.executable
 
 def streamlit(port):
     return [PY, "-m", "streamlit", "run", "dashboard/app.py", "--server.headless", "true",
-            "--server.port", str(port), "--server.address", "127.0.0.1",
+            "--server.port", str(port), "--server.address", os.environ.get("HFT_UI_BIND", "127.0.0.1"),
             "--server.fileWatcherType", "none", "--server.runOnSave", "false"]
 
 
