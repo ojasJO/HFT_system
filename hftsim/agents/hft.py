@@ -165,6 +165,8 @@ class LatencyArb(Agent):
             px = aq["a"] * 1.0001 if side == "B" else aq["b"] * 0.9999   # marketable, 1 bp protection
             cid = self.order(alt, side, self.notional / aq["mid"], self.round_px(alt, px, "S" if side == "B" else "B"),
                        tif="IOC")
+            if cid is None:          # not sent (exchange unreachable)
+                continue
             self.trades[alt] = dict(side=side, t=time.time(), mid0=aq["mid"], exp_bps=exp, entry=cid,
                                     exit=None, bought=0.0, sold=0.0, entered=0.0, closed=0.0, retry=0.0)
         self.signal(f"TRIGGER BTC {mv:+.2f}bp/{self.window * 1e3:.0f}ms | " + " | ".join(notes))
@@ -323,7 +325,8 @@ class StatArb(Agent):
             if abs(q) >= 0.5e-8:
                 self.why = f"{alt} pair {'exit' if alt in self.closing else 'entry'}"
                 cid = self.market(sym, "B" if q > 0 else "S", abs(q))
-                self.pair_orders[cid] = alt
+                if cid is not None:
+                    self.pair_orders[cid] = alt
 
     def on_fill(self, r):
         alt = self.pair_orders.get(r["cid"])

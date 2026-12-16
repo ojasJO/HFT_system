@@ -206,9 +206,12 @@ class ReplayAndControlTests(unittest.TestCase):
     def test_command_receipts_are_exact_and_relay_counts_trades(self):
         c = Collector.__new__(Collector)
         c.ctl_lock = threading.Lock()
-        c.ctl_log = [(1, "feed", "pause", {}, "first", "noc"), (2, "feed", "bad", {}, "second", "noc")]
+        now = time.time()
+        c.ctl_log = [(now - 60, "feed", "speed", {}, "old", "noc"), (now, "feed", "pause", {}, "first", "noc"),
+                     (now, "feed", "bad", {}, "second", "noc")]
         c.acks = lambda: {"feed": {"history": [{"id": "second", "status": "refused", "msg": "ignored"}]}}
-        self.assertEqual([x["status"] for x in c.commands()], ["refused", "sent"])
+        # newest first: refused, still waiting, and one nobody answered for a minute
+        self.assertEqual([x["status"] for x in c.commands()], ["refused", "sent", "no reply"])
         for role in ("relay", "retail", "all"):
             self.assertTrue({"Q.", "T."}.issubset(ROLES[role]["streams"]["RELAY"]))
 

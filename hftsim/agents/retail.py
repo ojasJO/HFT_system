@@ -117,7 +117,9 @@ class InstitutionalTWAP(Agent):
         p = self.parent
         if p["left"] > 0:
             self.why = f"parent #{p['id']} slice {p['n'] - p['left'] + 1}/{p['n']}"
-            p["children"].add(self.market(p["s"], p["side"], p["child_qty"]))
+            cid = self.market(p["s"], p["side"], p["child_qty"])
+            if cid is not None:
+                p["children"].add(cid)
             p["left"] -= 1
         elif p["children"].isdisjoint(self.open):
             self.last_shortfall = self.shortfall()

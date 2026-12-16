@@ -144,6 +144,7 @@ class Sim:
     def _to_exchange(self, a, msg):
         # the exchange applies the gateway latency itself (Exchange._enqueue), like in the live system
         self.ex.on_wire(a.name.encode(), json.loads(wire.dumps({**msg, "session": a.session})))
+        return True             # delivered (Agent._send's contract: False = dropped)
 
     def _to_agent(self, parts):
         owner, body = parts

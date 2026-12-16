@@ -113,8 +113,11 @@ class Agent:
         cid = f"{self.name}-{self.session}-{next(self._cid)}"
         self.open[cid] = dict(s=sym, side=side, px=px, qty=qty, status="pending")
         tx = wire.now_ns()
-        self._send({"t": "NEW", "cid": cid, "s": sym, "side": side, "px": px, "qty": round(qty, 8), "tif": tif,
-                    "trig": self._trig, "rx": self._rx, "tx": tx, "position_limit": position_limit})
+        sent = self._send({"t": "NEW", "cid": cid, "s": sym, "side": side, "px": px, "qty": round(qty, 8), "tif": tif,
+                           "trig": self._trig, "rx": self._rx, "tx": tx, "position_limit": position_limit})
+        if not sent:                 # exchange unreachable: the order never left, forget it
+            del self.open[cid]
+            return None
         self._journal_new(cid, sym, side, qty, px, tif, tx)
         return cid
 
@@ -299,12 +302,21 @@ class Agent:
 
     # ------------------------------------------------------------------ plumbing
     def _send(self, msg):
-        self.oe.send(wire.dumps({**msg, "session": self.session}))
+        """Never blocks. While the exchange is unreachable, messages queue in ZeroMQ up to the
+        high-water mark; past that, they are dropped here (and counted) instead of freezing the agent,
+        which has to keep reading market data. Returns False if the message was dropped."""
+        try:
+            self.oe.send(wire.dumps({**msg, "session": self.session}), zmq.NOBLOCK)
+            return True
+        except zmq.Again:
+            self.cnt["send_dropped"] += 1
+            return False
 
     def _on_md(self, topic, m):
         if self._last_seq and m["seq"] > self._last_seq + 1:
             self.md_gaps += m["seq"] - self._last_seq - 1
-        self._last_seq = max(self._last_seq, m["seq"])
+        # each link delivers in order, so a lower seq means the feed restarted: follow it from there
+        self._last_seq = m["seq"]
         rx = wire.now_ns()
         self._trig, self._rx = m["tf"], rx
         sym = m["s"]
@@ -321,19 +333,24 @@ class Agent:
     def _on_report(self, r):
         cid, t = r.get("cid"), r.get("t")
         if t == "LOGIN_REQUIRED":
+            # the exchange doesn't know this session (it restarted, or we did): log in again. Nothing
+            # trades while unsynced; `paused` is left alone, it belongs to the operator.
             self.synced = False
-            self.paused = True
             self._login()
             return
         if t == "SYNC":
             if r.get("session") == self.session and not self.synced:
+                # the exchange's books are the truth: take its positions and resting orders
                 self.reset()
                 self.pos = defaultdict(float, r["pos"])
                 self.open = {cid: {**o, "status": "live"} for cid, o in r["open"].items()}
                 self.synced = True
+                self.signal(f"session synced: {len(self.open)} open orders, "
+                            f"{sum(abs(q) > 1e-9 for q in self.pos.values())} positions")
                 if self.open or any(abs(q) > 1e-9 for q in self.pos.values()):
-                    self.paused = True
-                    self.cancel_all()
+                    # inherited state the strategy didn't build (e.g. we crashed and restarted):
+                    # get back to flat, then trade normally again (see reconcile_flatten)
+                    self.flatten()
             return
         if not self.synced:
             return

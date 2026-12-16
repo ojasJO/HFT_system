@@ -30,6 +30,7 @@ from hftsim import config, control, wire
 QUOTE_WINDOW_S = 300.0      # bid/ask history kept per symbol (charts, lead-lag)
 JUMP_BPS, JUMP_WINDOW_S = 3.0, 0.3
 BLOCK_USD = 75_000
+NO_REPLY_S = 5.0
 LOCAL_TZ = datetime.datetime.now().astimezone().tzinfo
 
 # streams each console subscribes to. TEL = exchange telemetry (carries every agent's heartbeat),
@@ -124,8 +125,12 @@ class Collector:
         for t, tgt, cmd, args, cid, by in log:
             ack = acks.get(tgt) or {}
             receipt = next((r for r in ack.get("history", [ack]) if r.get("id") == cid), {})
-            out.append(dict(t=t, target=tgt, cmd=cmd, args=args, by=by,
-                            status=receipt.get("status", "sent"), reply=receipt.get("msg", "")))
+            status, reply = receipt.get("status", "sent"), receipt.get("msg", "")
+            if not receipt and time.time() - t > NO_REPLY_S:
+                # nodes stay silent on commands they won't take (bad signature), and a node that is
+                # down can't answer: either way the operator should see it didn't happen
+                status, reply = "no reply", "node down, or control key differs"
+            out.append(dict(t=t, target=tgt, cmd=cmd, args=args, by=by, status=status, reply=reply))
         return out
 
     # ------------------------------------------------------------------ thread

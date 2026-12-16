@@ -151,7 +151,7 @@ def overview_live():
                  for t, l, txt in C.events_list(25))
     cmd = "".join(f'<tr><td class="mono">{datetime.fromtimestamp(c["t"]).strftime("%H:%M:%S")}</td><td>{e(c.get("by", "?"))}</td><td>{e(c["target"])}</td>'
                   f'<td class="mono">{e(c["cmd"])} {e(args_text(c["args"]))}</td>'
-                  f'<td class="{"OK" if c["status"] == "applied" else "PENDING"}">{e(c["status"].upper())}</td>'
+                  f'<td class="{ {"applied": "OK", "sent": "PENDING"}.get(c["status"], "CRITICAL") }">{e(c["status"].upper())}</td>'
                   f'<td>{e(c["reply"] or "")}</td></tr>' for c in C.commands(None, 10))
     st.html(f"""<div class="nms">
 <div class="hdr"><div><div class="title">Current Network Status</div>

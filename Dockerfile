@@ -2,7 +2,8 @@
 FROM python:3.11-slim
 
 # iproute2: `ip` and `tc`, so the relay can shape its WAN link with netem
-RUN apt-get update && apt-get install -y --no-install-recommends iproute2 \
+# tzdata: so the consoles can show local time (TZ, see docker-compose.yml)
+RUN apt-get update && apt-get install -y --no-install-recommends iproute2 tzdata \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

@@ -45,15 +45,31 @@ risk, its quotes against the market on four books, every order's lifecycle, and 
 
 ## Quick start
 
+**One machine** (Windows: or just double-click `start.bat`, which also creates the venv):
 ```powershell
 py -3.11 -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
-.venv\Scripts\python run.py          # generates data if missing, starts everything
+.venv\Scripts\python run.py
 ```
-or, with Docker, every node in its own container: `docker compose up --build` (see below).
-It opens one browser tab per machine (ports 8501-8511, see below). Logs are in `logs/`.
-`python run.py --help` for options (`--speed 2` replays twice as fast, `--all-in-one` gives a single
-console with a session list instead, `--only ctlbus feed ui-feed` starts a subset).
+That starts every node, opens one browser tab per machine (ports 8501-8511), and after ~20 s prints
+a health check: ticks per second at the feed and after the relay, latency, and for every agent
+whether it is connected, running, getting fresh market data and actually trading. Ctrl+C stops it.
+
+**Two laptops** on the same network: the colo laptop runs the data centre, and prints the exact
+command for the other one.
+```powershell
+.venv\Scripts\python run.py --role colo                                  # laptop A
+.venv\Scripts\python run.py --role clients --colo <A's ip> --key <key>   # laptop B, as printed by A
+```
+
+**Docker**, every node in its own container with real network delay: `docker compose up --build`.
+
+**Is it working?** `python -m hftsim.health` from any machine that can reach the nodes, any time
+(exit code 0 = all OK, `--watch` to keep checking). A component that crashes is restarted by
+`run.py` (Docker restarts its containers), and the others reconnect to it by themselves.
+
+Other options: `python run.py --help` (`--speed 2` replays twice as fast, `--all-in-one` gives a
+single console with a session list, `--only ctlbus feed ui-feed` starts a subset). Logs: `logs/`.
 
 ## The components
 
@@ -232,6 +248,9 @@ the book and the per-participant risk totals all agree, and price-then-time prio
 docker compose up --build      # 11 containers + the consoles, then open http://localhost:8501 .. 8511
 docker compose down
 ```
+Check it with `docker compose exec consoles python -m hftsim.health`. Containers run on UTC; put
+`HFT_TZ=Asia/Kolkata` (your zone) in a `.env` file to show local time on the consoles.
+
 Every node is its own container (`docker-compose.yml`), on two networks:
 
 | network | who | |
@@ -260,31 +279,37 @@ in the p99, not into missing messages. The Python simulation can't show this; a 
 Gateway (order) latency is still simulated by the exchange per tier.
 
 ## Running across laptops
-Operator consoles listen on localhost. For LAN deployment, generate one shared key with
-`python -c "import secrets; print(secrets.token_hex(32))"` and set `HFT_CONTROL_KEY` to that value
-on each participating machine before launch. Use separate shells for the long-running commands below.
+`run.py --role colo` / `--role clients` (see Quick start) does all of this for you:
 
-By default every server listens on loopback only. To spread the nodes over several machines, set
-`HFT_BIND=0.0.0.0` on the machines that serve, and point the others at them (`hftsim/config.py`):
-```powershell
-# laptop A: feed + exchange (+ HFT agents, they are "colocated")
-$env:HFT_BIND="0.0.0.0"; $env:HFT_CTRL_HOST="<laptop A ip>"
-.venv\Scripts\python -m hftsim.ctlbus
-.venv\Scripts\python -m hftsim.feed --loop
-.venv\Scripts\python -m hftsim.exchange
-.venv\Scripts\python -m hftsim.agents hft_mm
-# laptop B: relay + retail agents
-$env:HFT_BIND="0.0.0.0"; $env:HFT_FEED_HOST="<laptop A ip>"; $env:HFT_EXCH_HOST="<laptop A ip>"
-$env:HFT_CTRL_HOST="<laptop A ip>"
-.venv\Scripts\python -m hftsim.relay
-.venv\Scripts\python -m hftsim.agents retail_momo
-# each laptop runs the console of the node(s) it hosts, e.g. on laptop B:
-$env:HFT_CONSOLE="relay"; .venv\Scripts\python -m streamlit run dashboard/app.py --server.port 8503
-```
-Latencies are computed from timestamps taken on different processes, so clocks must agree. On one
-machine that is automatic. Across machines, sync them with NTP first. Note that on Windows +
-Python 3.11, `time.time_ns()` only ticks every ~1 ms, so `wire.now_ns()` uses
-`GetSystemTimePreciseAsFileTime` instead.
+| | laptop A: `--role colo` | laptop B: `--role clients` |
+|---|---|---|
+| nodes | control bus, feed, exchange, hft_mm, hft_latarb, hft_statarb | relay, retail_momo, retail_dips, inst_twap |
+| consoles | noc, feedd, match01, the 3 HFT consoles, research | relayd, the 3 client consoles |
+| listens on | 0.0.0.0 (ports 5555, 5557, 5558, 5560, 5561) | 0.0.0.0 (port 5556) |
+| connects to | - | feed, exchange and control bus on A; its own relay |
+
+Both sides set `HFT_CONTROL_KEY` to the same key: once nodes listen on a network, every operator
+command must be signed with it (HMAC, `hftsim/control.py`), and commands with a wrong key are ignored
+(the console shows them as "no reply"). The colo role makes a key and prints it. Allow Python
+through the firewall on A for those ports. Consoles themselves only listen on localhost.
+
+Underneath it is just environment variables (`hftsim/config.py`), so any other split works too:
+`HFT_BIND` (where servers listen), `HFT_FEED_HOST`, `HFT_RELAY_HOST`, `HFT_EXCH_HOST`,
+`HFT_CTRL_HOST` (where to find them), `HFT_CONTROL_KEY`, and `HFT_CONSOLE=<node>` for a console.
+
+Latencies are computed from timestamps taken on different machines, so clocks must agree: sync them
+with NTP first (on one machine that is automatic). On Windows + Python 3.11, `time.time_ns()` only
+ticks every ~1 ms, so `wire.now_ns()` uses `GetSystemTimePreciseAsFileTime` instead.
+
+### What happens when a machine goes down
+Tested by killing each component of a running system (`tests/test_resilience.py` pins the fixes):
+
+| goes down | what the rest do |
+|---|---|
+| exchange | agents keep reading market data (sending never blocks), log in again when it is back, then trade |
+| an agent | on restart it gets its positions and orders back from the exchange, flattens them, then trades |
+| feed | everyone keeps running; when it is back, sequence numbers restart from 1 and gap counting follows |
+| relay / control bus | ZeroMQ reconnects; retail clients resume, console commands work again |
 
 ## Real data
 `legacy/data_recorder/rec.py` records live Binance trades and top-of-book quotes into

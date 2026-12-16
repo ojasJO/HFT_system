@@ -24,6 +24,8 @@ x-node: &node
     HFT_CTRL_HOST: ctlbus
     # nodes refuse unsigned commands once they listen on a network; set your own in .env
     HFT_CONTROL_KEY: ${HFT_CONTROL_KEY:-local-docker-demo-key}
+    # clock shown on the consoles, e.g. HFT_TZ=Asia/Kolkata in .env (containers default to UTC)
+    TZ: ${HFT_TZ:-UTC}
 
 services:
   ctlbus:
