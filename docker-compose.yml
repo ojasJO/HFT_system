@@ -6,9 +6,10 @@
 # The relay and the exchange sit on both. Clients only get market data through the relay, and the
 # relay's interface on the wan network is shaped by the Linux kernel with tc netem (40 ms +- 15 ms,
 # 0.1 % packet loss to start with), so the delay the clients see is real network delay, not a sleep.
-# The consoles container serves every node's screen on localhost:8501-8511.
+# The consoles container serves every node's screen on localhost:8501-8511, and
+# the race page on localhost:8512.
 #
-#   docker compose up --build        then open http://localhost:8501 .. 8511
+#   docker compose up --build        then open http://localhost:8512 (the race)
 #   docker compose down
 
 x-node: &node
@@ -86,6 +87,12 @@ services:
     networks: [wan]
     depends_on: [exchange, relay]
 
+  retail_arb:                    # same strategy as hft_latarb, wrong side of the wan (see the race page)
+    <<: *node
+    command: python -m hftsim.agents retail_arb
+    networks: [wan]
+    depends_on: [exchange, relay]
+
   consoles:
     <<: *node
     environment:
@@ -93,10 +100,10 @@ services:
       HFT_UI_BIND: 0.0.0.0
     command: >-
       python run.py --no-browser --only ui-noc ui-feed ui-relay ui-exchange ui-hft_mm ui-hft_latarb
-      ui-hft_statarb ui-retail_momo ui-retail_dips ui-inst_twap ui-research
+      ui-hft_statarb ui-retail_momo ui-retail_dips ui-inst_twap ui-research ui-race
     networks: [colo, wan]
     ports:
-      - "127.0.0.1:8501-8511:8501-8511"
+      - "127.0.0.1:8501-8512:8501-8512"
     depends_on: [ctlbus, exchange, relay]
 
 networks:

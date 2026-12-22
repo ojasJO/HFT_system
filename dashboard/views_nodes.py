@@ -28,7 +28,8 @@ SYMS, LEAD = list(config.SYMBOLS), config.LEADER
 HOST = config.BIND_HOST
 # Machine each process stands for in the simulated network. On one laptop they all share 127.0.0.1.
 MACHINE = {"feed": "colo-a", "exchange": "colo-a", "relay": "wan-b", "hft_mm": "colo-a", "hft_latarb": "colo-a",
-           "hft_statarb": "colo-a", "retail_momo": "client-1", "retail_dips": "client-2", "inst_twap": "client-3"}
+           "hft_statarb": "colo-a", "retail_momo": "client-1", "retail_dips": "client-2", "inst_twap": "client-3",
+           "retail_arb": "client-4"}
 
 
 def send(target, cmd, **args):

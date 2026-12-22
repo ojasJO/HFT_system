@@ -19,7 +19,7 @@ UP, DN, ACC = "#34d399", "#f87171", "#5eead4"
 NODE_COL = {"feed": "#2dd4bf", "relay": "#a78bfa", "exchange": "#facc15", "hft": "#38bdf8",
             "retail": "#fb923c", "system": "#94a3b8"}
 AGENT_COL = {"hft_mm": "#38bdf8", "hft_latarb": "#818cf8", "hft_statarb": "#e879f9",
-             "retail_momo": "#fbbf24", "retail_dips": "#fb923c", "inst_twap": "#fda4af", "EXT": "#6b7280"}
+             "retail_momo": "#fbbf24", "retail_dips": "#fb923c", "inst_twap": "#fda4af", "retail_arb": "#a3e635", "EXT": "#6b7280"}
 KIND_COL = {"hft": NODE_COL["hft"], "retail": NODE_COL["retail"]}
 AMB = ACC   # name kept for the analytics screens: "accent"
 

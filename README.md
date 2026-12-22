@@ -11,6 +11,12 @@ backtest for experiments.
 
 Plain Python + ZeroMQ, one process per node.
 
+![the race: a fast and a slow bot chase the same price jump](docs/img/race.gif)
+
+*Two bots, same code, same settings. One sits next to the exchange, the other about as far away as
+London is from Sydney. BTC jumps and the other coins follow a moment later: who still gets the old
+price? Every time and every dollar was recorded from the running system (`hftsim/race.py`).*
+
 **Highlights**
 * **Matching engine:** price-time order book of per-level FIFO queues, ~118k orders/s with a p99 of
   32 µs, flat from 1k to 50k resting orders (50-100x the first version, same fills). Checked by
@@ -21,6 +27,8 @@ Plain Python + ZeroMQ, one process per node.
   loses ~$580 per 5 min going from 0.1 to 1 ms and turns unprofitable around 20 ms, while the
   latency arb only fades as its latency approaches the 150-400 ms lead-lag it trades
   ([research/RESULTS.md](research/RESULTS.md)).
+* **The race** (http://localhost:8512): make BTC jump, drag the slow bot anywhere from the same
+  building to a satellite link, and watch which trades it still gets.
 * **11 operator consoles**, each looking like the software that machine would actually run.
 
 ![market maker engineering console](docs/img/hft_mm.png)
@@ -51,8 +59,8 @@ py -3.11 -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 .venv\Scripts\python run.py
 ```
-That starts every node, opens one browser tab per machine (ports 8501-8511), and after ~20 s prints
-a health check: ticks per second at the feed and after the relay, latency, and for every agent
+That starts every node, opens the race page (port 8512) and one tab per machine (ports
+8501-8511), and after ~20 s prints a health check: ticks per second at the feed and after the relay, latency, and for every agent
 whether it is connected, running, getting fresh market data and actually trading. Ctrl+C stops it.
 
 **Two laptops** on the same network: the colo laptop runs the data centre, and prints the exact
@@ -153,6 +161,17 @@ loopback (`127.0.0.1`); see "Running across laptops" to split it for real.
 | 8510 | client-3 | inst_twap | EMS desktop app: parent orders with progress and slippage vs arrival, child orders, market & positions | stop/start algos, algo settings, manual DMA order |
 | 8511 | research | market, participants, cost & toxicity, infrastructure | post-trade analysis charts | - |
 
+### The race page
+`retail_arb` is `hft_latarb` with one thing changed: its prices come through the relay and its orders
+through the slow gateway. `hftsim/race.py` watches both, and when BTC jumps by 6 bp or more it joins
+three records of the next moments: the feed's stamps (when each coin moved), each bot's order journal
+(when it saw the jump, when it sent) and the exchange's order trace (when the order arrived, what it
+got). The page (`dashboard/race/`, plain HTML, CSS and JS) plays that back in slow motion.
+
+The slider moves the slow bot for real, by changing the relay delay and the retail gateway, so all
+retail clients move with it. Races where BTC jumps again before the coins have followed are left out.
+In two-laptop mode it runs on laptop A, and the slow bot's times are only as good as the clock sync.
+
 ### What each machine sees
 
 | | |
@@ -245,7 +264,7 @@ the book and the per-participant risk totals all agree, and price-then-time prio
 
 ## Running it as separate machines (Docker)
 ```powershell
-docker compose up --build      # 11 containers + the consoles, then open http://localhost:8501 .. 8511
+docker compose up --build      # 11 containers + the consoles, then open http://localhost:8512
 docker compose down
 ```
 Check it with `docker compose exec consoles python -m hftsim.health`. Containers run on UTC; put
@@ -256,7 +275,7 @@ Every node is its own container (`docker-compose.yml`), on two networks:
 | network | who | |
 |---|---|---|
 | `colo` 172.31.1.0/24 | feed, exchange, control bus, the three HFT agents | the data centre |
-| `wan` 172.31.2.0/24 | retail_momo, retail_dips, inst_twap | the outside world |
+| `wan` 172.31.2.0/24 | retail_momo, retail_dips, inst_twap, retail_arb | the outside world |
 
 The relay and the exchange are on both. Clients get market data only through the relay, and here the
 relay doesn't fake the WAN in Python. It forwards at once, and the Linux kernel shapes its `wan`
@@ -283,8 +302,8 @@ Gateway (order) latency is still simulated by the exchange per tier.
 
 | | laptop A: `--role colo` | laptop B: `--role clients` |
 |---|---|---|
-| nodes | control bus, feed, exchange, hft_mm, hft_latarb, hft_statarb | relay, retail_momo, retail_dips, inst_twap |
-| consoles | noc, feedd, match01, the 3 HFT consoles, research | relayd, the 3 client consoles |
+| nodes | control bus, feed, exchange, hft_mm, hft_latarb, hft_statarb | relay, retail_momo, retail_dips, inst_twap, retail_arb |
+| consoles | the race, noc, feedd, match01, the 3 HFT consoles, research | relayd, the 3 client consoles |
 | listens on | 0.0.0.0 (ports 5555, 5557, 5558, 5560, 5561) | 0.0.0.0 (port 5556) |
 | connects to | - | feed, exchange and control bus on A; its own relay |
 

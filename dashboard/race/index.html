@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The race</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/race.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1 id="headline" aria-live="polite">Waiting for BTC to jump</h1>
+    <div class="clock" aria-hidden="true"><b id="clock">0.00 ms</b><span id="slowed">&nbsp;</span></div>
+  </header>
+
+  <canvas id="stage" role="img" aria-label="Prices after the BTC jump, and how far each bot has got. The table below has the same numbers."></canvas>
+
+  <section class="controls">
+    <div class="far">
+      <label for="distance">Move the slow bot</label>
+      <output id="far" for="distance">&nbsp;</output>
+      <input id="distance" type="range" min="0" max="250" step="5" value="35" aria-describedby="places">
+      <div id="places" class="places"></div>
+    </div>
+    <div class="buttons">
+      <button id="jump" class="main">Make BTC jump</button>
+      <button id="replay" disabled>Replay</button>
+      <label class="live"><input id="live" type="checkbox" checked> Play new races as they happen</label>
+    </div>
+  </section>
+
+  <section class="results">
+    <div>
+      <h2 id="raceno">This race</h2>
+      <table>
+        <thead>
+          <tr><th rowspan="2">Coin</th><th rowspan="2" class="r">Followed BTC<br>after</th>
+              <th colspan="2" class="fast g">Fast bot</th><th colspan="2" class="slow g">Slow bot</th></tr>
+          <tr><th class="r g"><span class="unit">order </span>in at</th><th class="r">made</th><th class="r g"><span class="unit">order </span>in at</th><th class="r">made</th></tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <div>
+      <h2 id="striphead">Every order so far</h2>
+      <canvas id="strip" role="img" aria-label="Arrival time of every order, by coin, and whether it got the trade."></canvas>
+      <p class="key"><i class="dot fast"></i>fast bot <i class="dot slow"></i>slow bot <i class="dot ring"></i>hollow: missed the trade
+        <i class="bar"></i>the coin catches up</p>
+    </div>
+  </section>
+
+  <footer>
+    <p id="totals"></p>
+    <p>Both bots run the same code with the same settings; only the distance differs. Prices are simulated: ETH, SOL and
+      BNB are built to follow BTC 150 to 400 ms later, so this shows what speed is worth in this market, not in a real one.</p>
+  </footer>
+</main>
+<div id="tip" hidden></div>
+<script src="/race.js"></script>
+</body>
+</html>

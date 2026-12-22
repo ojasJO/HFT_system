@@ -49,7 +49,8 @@ class Scenario:
     colo_md_ms: float = 0.3                          # feed -> HFT box
     hft_gw_ms: float = config.GATEWAY_LATENCY_MS["hft"][0]
     retail_gw_ms: float = config.GATEWAY_LATENCY_MS["retail"][0]
-    agents: list = field(default_factory=lambda: list(REGISTRY))
+    # retail_arb exists for the live race; leaving it out keeps the published runs exactly as they were
+    agents: list = field(default_factory=lambda: [n for n in REGISTRY if n != "retail_arb"])
 
 
 class Clock:

@@ -37,6 +37,7 @@ CONSOLE_PORTS = {"noc": 8501, "feed": 8502, "relay": 8503, "exchange": 8504, "hf
                  "hft_latarb": 8506, "hft_statarb": 8507, "retail_momo": 8508, "retail_dips": 8509,
                  "inst_twap": 8510, "research": 8511}
 ALL_IN_ONE_PORT = 8500
+RACE_PORT = 8512         # the race page (hftsim/race.py)
 
 
 def bind(port):

@@ -49,6 +49,7 @@ def components(speed, all_in_one=False):
     for name in REGISTRY:
         c[name] = [PY, "-m", "hftsim.agents", name]
     c = {k: (v, {}) for k, v in c.items()}
+    c["ui-race"] = ([PY, "-m", "hftsim.race"], {})
     if all_in_one:
         c["ui"] = (streamlit(config.ALL_IN_ONE_PORT), {})
     else:
@@ -59,12 +60,12 @@ def components(speed, all_in_one=False):
 
 # which components run on which machine of a two-laptop deployment
 COLO = ["ctlbus", "exchange", "feed", "hft_mm", "hft_latarb", "hft_statarb",
-        "ui-noc", "ui-feed", "ui-exchange", "ui-hft_mm", "ui-hft_latarb", "ui-hft_statarb", "ui-research"]
-CLIENTS = ["relay", "retail_momo", "retail_dips", "inst_twap",
+        "ui-noc", "ui-feed", "ui-exchange", "ui-hft_mm", "ui-hft_latarb", "ui-hft_statarb", "ui-research", "ui-race"]
+CLIENTS = ["relay", "retail_momo", "retail_dips", "inst_twap", "retail_arb",
            "ui-relay", "ui-retail_momo", "ui-retail_dips", "ui-inst_twap"]
 ROLE_CHECK = {"all": (["feed", "relay", "exchange"], None),
               "colo": (["feed", "exchange"], ["hft_mm", "hft_latarb", "hft_statarb"]),
-              "clients": (["relay", "exchange"], ["retail_momo", "retail_dips", "inst_twap"])}
+              "clients": (["relay", "exchange"], ["retail_momo", "retail_dips", "inst_twap", "retail_arb"])}
 
 
 def lan_ip():
@@ -105,7 +106,7 @@ def health(nodes, agents, window=15):
 
 
 def url(name):
-    port = config.ALL_IN_ONE_PORT if name == "ui" else config.CONSOLE_PORTS[name[3:]]
+    port = {"ui": config.ALL_IN_ONE_PORT, "ui-race": config.RACE_PORT}.get(name) or config.CONSOLE_PORTS[name[3:]]
     return f"http://localhost:{port}"
 
 
@@ -143,8 +144,9 @@ def main():
             ap.error(f"Incomplete market data in {directory}. Both quotes.csv and trades.csv are required.")
     config.LOG_DIR.mkdir(exist_ok=True)
     procs = {}
-    # control bus, exchange and relay first so nobody misses the start of the feed; consoles last
-    order = lambda n: (3 if n.startswith("ui") else {"ctlbus": -1, "exchange": 0, "relay": 1, "feed": 2.5}.get(n, 2))
+    # control bus, exchange and relay first so nobody misses the start of the feed; consoles last, and the
+    # race page after them so its tab ends up in front
+    order = lambda n: (4 if n == "ui-race" else 3 if n.startswith("ui") else {"ctlbus": -1, "exchange": 0, "relay": 1, "feed": 2.5}.get(n, 2))
     def launch(n, mode="w"):
         cmd, env = comps[n]
         with open(config.LOG_DIR / f"{n}.log", mode) as log:

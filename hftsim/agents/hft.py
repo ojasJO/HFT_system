@@ -358,4 +358,11 @@ class StatArb(Agent):
         return st
 
 
-AGENTS = [MarketMaker, LatencyArb, StatArb]
+class RemoteArb(LatencyArb):
+    """LatencyArb, unchanged, run from far away: `kind` puts it behind the relay and the slow gateway.
+    Same code and same settings as hft_latarb, so any difference in results is latency (hftsim/race.py)."""
+    name, kind = "retail_arb", "retail"
+    desc = "The same lead-lag arb as hft_latarb, on a slow line"
+
+
+AGENTS = [MarketMaker, LatencyArb, StatArb, RemoteArb]
