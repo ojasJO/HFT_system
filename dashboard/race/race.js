@@ -6,10 +6,11 @@
 // "now" line stays put while everything that already happened gets squeezed towards the start.
 
 const $ = id => document.getElementById(id);
+const TAPE = document.documentElement.dataset.races;     // only in the demo: a file of recorded races to play
 const FAST = "hft_latarb", SLOW = "retail_arb";
 const COINS = ["BNBUSDT", "ETHUSDT", "SOLUSDT"];
 const C = {line: "#fff", soft: "rgba(255,255,255,.84)", rule: "rgba(255,255,255,.38)", fast: "#ffd60a", slow: "#160b08", track: "#b8402a"};
-const FONT = 'Bahnschrift, "DIN Alternate", "Roboto Condensed", "Arial Narrow", sans-serif';
+const FONT = getComputedStyle(document.body).fontFamily;
 const PLACES = [[0, "same building"], [35, "New York to London"], [80, "London to Singapore"], [125, "London to Sydney"], [250, "satellite link"]];
 const NOW_AT = 0.72;                    // where the now line sits while zooming out
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -23,7 +24,7 @@ const moved = r => `${r.jump_bp > 0 ? "jumps" : "drops"} ${Math.abs(r.jump_bp / 
 const ms = t => t < 10 ? t.toFixed(2) : t.toFixed(t < 100 ? 1 : 0);
 const first = (race, bot, key) => Math.min(...runs(race, bot).map(r => r[key]).filter(v => v != null));
 
-let races = [], race = null, status = null;
+let races = [], race = null, status = null, tape = null;
 let film = null;                        // {marks, len, end, started} while playing
 let shown = 0, scrub = null;            // time on screen; time under the pointer once the race is over
 let restUntil = 0, held = false, waiting = null;
@@ -249,7 +250,8 @@ function strip() {
     }
   });
   const n = races.reduce((a, r) => a + runs(r, FAST).length + runs(r, SLOW).length, 0);
-  $("striphead").textContent = n ? `Every order so far (${n} in ${races.length} races)` : "Every order so far";
+  const every = TAPE ? "Every recorded order at this distance" : "Every order so far";
+  $("striphead").textContent = n ? `${every} (${n} in ${races.length} races)` : every;
 }
 const nearest = e => {
   const b = $("strip").getBoundingClientRect(), px = e.clientX - b.left, py = e.clientY - b.top;
@@ -265,11 +267,11 @@ $("strip").addEventListener("pointermove", e => {
   tip.style.left = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8) + "px"; tip.style.top = e.clientY + 16 + "px";
 });
 $("strip").addEventListener("pointerleave", () => { $("tip").hidden = true; });
-$("strip").addEventListener("click", e => { const p = nearest(e); if (p) { hold(true); play(p.r); } });
+$("strip").addEventListener("click", e => { const p = nearest(e); if (p) { hold(true); play(p.r); lookUp(); } });
 
 // ---------------------------------------------------------------- running the show
 function play(r) {
-  race = r; scrub = null; film = {...plan(r), started: performance.now()};
+  race = r; scrub = null; drawn = ""; film = {...plan(r), started: performance.now()};
   $("replay").disabled = false;
   headline(`BTC ${moved(r)}. Who gets there first?`);
   table(r);
@@ -277,11 +279,13 @@ function play(r) {
 }
 function finish() {
   shown = film.end; film = {...film, over: true}; restUntil = performance.now() + 7000;
-  headline(verdict(race)); $("slowed").textContent = "point at the chart to rewind";
+  headline(verdict(race)); $("slowed").textContent = matchMedia("(hover: none)").matches ? "drag across the chart to rewind" : "point at the chart to rewind";
 }
 function next() {
   const last = races[races.length - 1];
-  if (!last || (race && last.n <= race.n)) return;
+  if (!last) return;
+  if (tape) return play(races[(races.indexOf(race) + 1) % races.length]);     // round and round
+  if (race && last.n <= race.n) return;
   play(last);
 }
 function hold(on) { held = on; $("live").checked = !on; }
@@ -317,19 +321,30 @@ async function post(path, body) {
 }
 function done() { waiting = null; $("jump").disabled = false; $("jump").textContent = "Make BTC jump"; }
 $("jump").addEventListener("click", async () => {
+  if (TAPE) { next(); return lookUp(); }
   $("jump").disabled = true; $("jump").textContent = "BTC is jumping\u2026";
   waiting = {after: races.length ? races[races.length - 1].n : 0, until: performance.now() + 9000};
   hold(false);
   try { await post("/jump", {}); } catch { done(); }
 });
-$("replay").addEventListener("click", () => race && play(race));
+$("replay").addEventListener("click", () => { if (race) { play(race); lookUp(); } });
 $("live").addEventListener("change", () => hold(!$("live").checked));
 
 const slider = $("distance");
 let touched = 0;                        // don't let live status move the slider under the user's hand
-function far(v) { $("far").textContent = v === 0 ? "next to the exchange" : `${v} ms each way`; }
-slider.addEventListener("input", () => { touched = performance.now(); far(+slider.value); });
-slider.addEventListener("change", () => { touched = performance.now(); post("/distance", {ms: +slider.value}).catch(() => { touched = 0; }); });
+function far(v) {
+  const place = TAPE && v ? ", " + nearestPlace(v)[1] : "";
+  $("far").textContent = v === 0 ? "next to the exchange" : `${v} ms each way${place}`;
+}
+const nearestPlace = v => PLACES.reduce((a, b) => Math.abs(b[0] - v) < Math.abs(a[0] - v) ? b : a);
+slider.addEventListener("input", () => {
+  if (TAPE) { choose(nearestPlace(+slider.value)[0]); return lookUp(); }       // only these distances were recorded
+  touched = performance.now(); far(+slider.value);
+});
+slider.addEventListener("change", () => {
+  if (TAPE) return;
+  touched = performance.now(); post("/distance", {ms: +slider.value}).catch(() => { touched = 0; });
+});
 for (const [v, name] of PLACES) {
   const b = document.createElement("button");
   b.textContent = name; b.style.left = v / 2.5 + "%"; b.type = "button";
@@ -366,7 +381,41 @@ function connect() {
   };
   es.onerror = () => { $("totals").textContent = "Lost the connection to the race server, trying again."; };
 }
+
+// ---------------------------------------------------------------- the demo: recorded races, no server
+function lookUp() {                     // on a phone the controls are below the track: scroll back to the action
+  if (TAPE) $("stage").scrollIntoView({block: "nearest", behavior: calm ? "auto" : "smooth"});
+}
+async function openTape() {
+  try {
+    const answer = await fetch(TAPE);
+    if (!answer.ok) throw new Error(answer.status);
+    tape = await answer.json();
+  } catch { headline("The recorded races didn\u2019t load. Try reloading the page."); return; }
+  choose(125);
+}
+function choose(distance) {
+  slider.value = distance;
+  const d = tape && tape.distances.find(d => d.ms === distance);
+  if (!d || d.races === races) return;
+  races = d.races; far(distance); strip(); next();
+  const made = bot => money(races.reduce((sum, r) => sum + total(r, bot), 0));
+  $("totals").textContent = `Over these ${races.length} races the fast bot made ${made(FAST)} and the slow bot ${made(SLOW)}, after fees.`;
+  const day = new Date(tape.recorded + "T12:00").toLocaleDateString("en-GB", {day: "numeric", month: "long", year: "numeric"});
+  $("recorded").textContent = `Recorded from the running system on ${day}: ${races.length} races in a row at each distance, not picked by hand.` +
+    (d.left_out ? ` ${d.left_out} more at this distance were left out, because BTC jumped again before the coins had followed or neither bot traded.` : "");
+}
+if (TAPE) slider.addEventListener("keydown", e => {        // one press, one place (a normal step would snap back)
+  const step = {ArrowRight: 1, ArrowUp: 1, PageUp: 1, ArrowLeft: -1, ArrowDown: -1, PageDown: -1}[e.key];
+  if (!step) return;
+  e.preventDefault();
+  const to = PLACES[PLACES.indexOf(nearestPlace(+slider.value)) + step];
+  if (to) { choose(to[0]); lookUp(); }
+});
+
 addEventListener("resize", strip);
-document.fonts.ready.then(() => { drawn = ""; strip(); });
-connect();
+const redraw = () => { drawn = ""; strip(); };
+document.fonts.ready.then(redraw);
+document.fonts.addEventListener("loadingdone", redraw);
+if (TAPE) openTape(); else connect();
 requestAnimationFrame(frame);

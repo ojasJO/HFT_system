@@ -1,11 +1,19 @@
 /* A running track: one brick red surface, white lines, and a colour per runner. */
+/* Bahnschrift comes with Windows. Everyone else (phones!) downloads its closest free relative. */
+@font-face { font-family: "Barlow Semi Condensed"; font-weight: 400; src: url(barlow-400.woff2) format("woff2"); }
+@font-face { font-family: "Barlow Semi Condensed"; font-weight: 600; src: url(barlow-600.woff2) format("woff2"); }
+@font-face { font-family: "Barlow Semi Condensed"; font-weight: 700; src: url(barlow-700.woff2) format("woff2"); }
 :root {
   --track: #b8402a; --line: #fff; --soft: rgba(255, 255, 255, .84); --rule: rgba(255, 255, 255, .38);
   --fast: #ffd60a; --slow: #160b08;
 }
 * { box-sizing: border-box; }
-body { margin: 0; background: var(--track); color: var(--line); font: 17px/1.45 Bahnschrift, "DIN Alternate", "Roboto Condensed", "Arial Narrow", sans-serif; }
+/* The demo is this same page with data-races set on <html> (hftsim/demo.py). */
+html:not([data-races]) .if-demo, html[data-races] .if-live { display: none; }
+body { margin: 0; background: var(--track); color: var(--line); font: 17px/1.45 Bahnschrift, "Barlow Semi Condensed", sans-serif; }
 main { max-width: 1500px; margin: 0 auto; padding: 28px 36px 40px; }
+.intro { margin: 0 0 22px; max-width: 62em; }
+a { color: inherit; font-weight: 600; text-underline-offset: 3px; }
 header { display: flex; justify-content: space-between; align-items: flex-end; gap: 32px; min-height: 118px; }
 h1 { margin: 0; max-width: 19em; font-size: clamp(30px, 3.9vw, 58px); font-weight: 700; font-stretch: 75%; line-height: 1.02; text-wrap: balance; }
 h2 { margin: 0 0 10px; font-size: 21px; font-weight: 600; }

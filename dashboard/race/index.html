@@ -5,10 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>The race</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/race.css">
+<link rel="stylesheet" href="race.css">
 </head>
 <body>
 <main>
+  <p class="intro if-demo">These are recorded races, not live ones. Two bots run the same code: one sits next to the exchange, the
+    other is far away. BTC jumps, the other coins follow a moment later. Who still gets the old price?
+    <a href="https://github.com/ojasJO/HFT_system">Code and how it works</a></p>
   <header>
     <h1 id="headline" aria-live="polite">Waiting for BTC to jump</h1>
     <div class="clock" aria-hidden="true"><b id="clock">0.00 ms</b><span id="slowed">&nbsp;</span></div>
@@ -24,9 +27,9 @@
       <div id="places" class="places"></div>
     </div>
     <div class="buttons">
-      <button id="jump" class="main">Make BTC jump</button>
+      <button id="jump" class="main"><span class="if-live">Make BTC jump</span><span class="if-demo">Play another race</span></button>
       <button id="replay" disabled>Replay</button>
-      <label class="live"><input id="live" type="checkbox" checked> Play new races as they happen</label>
+      <label class="live"><input id="live" type="checkbox" checked> <span class="if-live">Play new races as they happen</span><span class="if-demo">Keep playing the next race</span></label>
     </div>
   </section>
 
@@ -52,11 +55,12 @@
 
   <footer>
     <p id="totals"></p>
+    <p id="recorded" class="if-demo"></p>
     <p>Both bots run the same code with the same settings; only the distance differs. Prices are simulated: ETH, SOL and
       BNB are built to follow BTC 150 to 400 ms later, so this shows what speed is worth in this market, not in a real one.</p>
   </footer>
 </main>
 <div id="tip" hidden></div>
-<script src="/race.js"></script>
+<script src="race.js"></script>
 </body>
 </html>

@@ -297,7 +297,8 @@ class Server:
 
 
 FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/race.css": ("race.css", "text/css; charset=utf-8"),
-         "/race.js": ("race.js", "text/javascript; charset=utf-8")}
+         "/race.js": ("race.js", "text/javascript; charset=utf-8"),
+         **{f"/barlow-{w}.woff2": (f"barlow-{w}.woff2", "font/woff2") for w in (400, 600, 700)}}
 
 
 def handler(server):
@@ -349,14 +350,21 @@ def handler(server):
                 server.leave(q)
 
         def do_POST(self):
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = -1
+            if not 0 <= n <= 1000:
+                self.close_connection = True
+                return self.reply(400)
+            # read the body even if we refuse: closing with unread data can cut the connection before
+            # the answer gets through
+            raw = self.rfile.read(n)
             # a JSON content type can't be sent from another site without asking first, and we never say yes
             if not self.local() or self.headers.get("Content-Type") != "application/json":
                 return self.reply(403)
             try:
-                n = int(self.headers.get("Content-Length") or 0)
-                if not 0 <= n <= 1000:
-                    raise ValueError("body too long")
-                body = json.loads(self.rfile.read(n) or b"{}")
+                body = json.loads(raw or b"{}")
                 if self.path == "/jump":
                     server.jump()
                 elif self.path == "/distance":
@@ -367,7 +375,6 @@ def handler(server):
                 else:
                     return self.reply(404)
             except (ValueError, KeyError, TypeError):
-                self.close_connection = True
                 return self.reply(400)
             self.reply(200, b"{}")
     return Handler

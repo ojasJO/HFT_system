@@ -17,6 +17,9 @@ Plain Python + ZeroMQ, one process per node.
 London is from Sydney. BTC jumps and the other coins follow a moment later: who still gets the old
 price? Every time and every dollar was recorded from the running system (`hftsim/race.py`).*
 
+**[Watch the races in your browser](https://ojasjo.github.io/HFT_system/)**: nothing to install, works on a
+phone. It plays real recorded races and lets you move the slow bot between five distances.
+
 **Highlights**
 * **Matching engine:** price-time order book of per-level FIFO queues, ~118k orders/s with a p99 of
   32 µs, flat from 1k to 50k resting orders (50-100x the first version, same fills). Checked by
@@ -171,6 +174,20 @@ got). The page (`dashboard/race/`, plain HTML, CSS and JS) plays that back in sl
 The slider moves the slow bot for real, by changing the relay delay and the retail gateway, so all
 retail clients move with it. Races where BTC jumps again before the coins have followed are left out.
 In two-laptop mode it runs on laptop A, and the slow bot's times are only as good as the clock sync.
+
+The [online demo](https://ojasjo.github.io/HFT_system/) is this same page playing a recording
+(`dashboard/race/races.json`): 20 races in a row at each of five distances, in the order they happened.
+Nobody picked them: the slow bot earns more in some, and in two the PC stalled for a moment (the page
+says so when that happens). The only ones left out are those the live page leaves out too.
+
+To record new ones, start the system without a browser (opening one slows the bots down), then run the
+recorder in a second terminal:
+```powershell
+.venv\Scripts\python run.py --no-browser
+.venv\Scripts\python -m hftsim.demo record        # about 17 minutes
+```
+`python -m hftsim.demo build site` puts the page and the recording into a folder any web server can
+serve. On a push that changes the page, `.github/workflows/demo.yml` does that and publishes it.
 
 ### What each machine sees
 
@@ -335,7 +352,7 @@ Tested by killing each component of a running system (`tests/test_resilience.py`
 a fresh `data/capture-*/` directory. A completed recording becomes active through an atomic
 `data/active-recording` pointer (needs `python-binance`). The feed and legacy server both read the active capture. Generating synthetic data selects the root CSVs again.
 Looping and rewinding rebase each instrument to its previous mid to preserve price continuity.
-Reconnected agents recover exchange inventory and pause if they inherit exposure or orders.
+Reconnected agents recover exchange inventory; if they inherit exposure or orders they flatten first, then trade again.
 
 ## Legacy
 `legacy/` holds the first version of this project: Tkinter terminals with voting strategies
