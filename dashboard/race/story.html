@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What does being slow cost?</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="story.css">
+</head>
+<body>
+<main>
+  <header>
+    <h1>What does being slow cost?</h1>
+    <p>Two trading bots run the same code. The <b class="fast">fast one</b> sits next to the exchange. The
+      <b class="slow">slow one</b> starts beside it, then moves further away at every stop below.</p>
+    <p>When BTC jumps, three other coins follow a moment later. Until they do, a bot can still trade them at the
+      old price.</p>
+    <p class="note" id="recorded">These are recorded races, not live ones, played in slow motion.
+      <a href="https://github.com/ojasJO/HFT_system">Code on GitHub</a></p>
+  </header>
+
+  <div id="stops"></div>
+
+  <section id="end">
+    <h2>All five stops</h2>
+    <p>BNB follows BTC after 150 ms, ETH after 250 ms and SOL after 400 ms. An order that lands before that usually
+      still finds the old price. After that there is nothing left to win.</p>
+    <table>
+      <thead><tr><th>Slow bot</th><th>Trades it got</th><th class="r">Slow made</th><th class="r">Fast made</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </section>
+
+  <footer>
+    <p id="how"></p>
+    <p>Prices are simulated: ETH, SOL and BNB are built to follow BTC 150 to 400 ms later, so this shows what speed is
+      worth in this market, not in a real one. Money is after fees.</p>
+    <p><a href="https://github.com/ojasJO/HFT_system">Code, tests and how it works</a></p>
+  </footer>
+</main>
+
+<template id="stop">
+  <section class="stop">
+    <h2></h2>
+    <div class="gap" aria-hidden="true"><i></i></div>
+    <p class="why"></p>
+    <div class="race">
+      <div class="top"><p class="now" aria-live="polite">&nbsp;</p>
+        <p class="time" aria-hidden="true"><b class="clock">0.00 ms</b> <span class="slowed">&nbsp;</span></p></div>
+      <canvas role="img" aria-label="Prices after the BTC jump, and how far each bot has got."></canvas>
+    </div>
+    <div class="under">
+      <p class="score"></p>
+      <div class="buttons"><button class="again">Replay</button><button class="other">Another race</button></div>
+    </div>
+  </section>
+</template>
+<script src="race.js"></script>
+<script src="story.js"></script>
+</body>
+</html>

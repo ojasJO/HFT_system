@@ -1,0 +1,59 @@
+/* The online story: black on white like a newspaper graphic. Colour is only ever a bot: blue fast, orange slow. */
+@font-face { font-family: "Libre Franklin"; font-weight: 100 900; src: url(libre-franklin.woff2) format("woff2"); }
+:root {
+  --track: #fff; --line: #111; --soft: #5a5a5a; --rule: #d4d4d4;
+  --fast: #0b57ff; --slow: #ff4a1c; --lanes: 1; --bibs: no; --room: 134;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--track); color: var(--line); font: 19px/1.5 "Libre Franklin", sans-serif; }
+main { max-width: 1040px; margin: 0 auto; padding: 64px 32px 56px; }
+p { margin: 0 0 14px; max-width: 36em; text-wrap: pretty; }
+h1 { margin: 0 0 26px; font-size: clamp(42px, 8vw, 92px); font-weight: 800; line-height: .98; letter-spacing: -.035em; text-wrap: balance; }
+h2 { margin: 0 0 18px; text-wrap: balance; font-size: clamp(30px, 4.4vw, 48px); font-weight: 800; line-height: 1.05; letter-spacing: -.025em; }
+a { color: inherit; white-space: nowrap; text-underline-offset: 3px; }
+b.fast { color: var(--fast); } b.slow { color: #d43200; }       /* the slow orange, dark enough to read */
+.note { font-size: 16px; color: var(--soft); }
+section { padding-top: 120px; }
+
+/* the real distance between the bots, to scale: a satellite link is the full width */
+.gap { position: relative; height: 18px; margin: 20px 0 22px; }
+.gap::before, .gap i { content: ""; position: absolute; top: 0; width: 18px; height: 18px; border-radius: 50%; background: var(--fast); }
+.gap i { left: calc(20px + (100% - 38px) * var(--far)); background: var(--slow); }
+.gap::after { content: ""; position: absolute; top: 8px; left: 18px; width: calc((100% - 38px) * var(--far)); height: 2px; background: var(--line); }
+
+.top { display: flex; justify-content: space-between; align-items: flex-end; gap: 28px; min-height: 58px; margin: 26px 0 12px; }
+.top p { margin: 0; }
+.now { font-size: 22px; font-weight: 700; line-height: 1.25; }
+.time { flex: none; text-align: right; font-size: 15px; line-height: 1.3; color: var(--soft); font-variant-numeric: tabular-nums; }
+.time b { display: block; font-size: 26px; line-height: 1.1; color: var(--line); }
+canvas { display: block; width: 100%; height: 440px; touch-action: pan-y; }
+.under { display: flex; justify-content: space-between; align-items: flex-start; gap: 32px; margin-top: 34px; }
+.score { max-width: 40em; }
+.score b { display: block; margin-bottom: 4px; font-size: 40px; font-weight: 800; line-height: 1.1; letter-spacing: -.02em; }
+.buttons { display: flex; flex: none; gap: 22px; }
+button { min-height: 44px; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 4px; cursor: pointer; }
+button:hover { text-decoration-thickness: 3px; }
+:focus-visible { outline: 3px solid var(--fast); outline-offset: 3px; }
+
+table { width: 100%; margin-top: 26px; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th { padding: 0 0 8px; font-size: 15px; font-weight: 400; color: var(--soft); text-align: left; }
+td { padding: 11px 0; border-top: 1px solid var(--rule); }
+.r { padding-left: 16px; text-align: right; }
+td:nth-child(2) { width: 42%; padding-left: 16px; } th:nth-child(2) { padding-left: 16px; }
+.bar { display: inline-block; height: 15px; margin-right: 9px; vertical-align: -1px; background: var(--slow); }
+footer { margin-top: 90px; padding-top: 20px; border-top: 1px solid var(--line); font-size: 16px; color: var(--soft); }
+footer p { max-width: 44em; }
+
+@media (max-width: 700px) {
+  body { font-size: 18px; }
+  main { padding: 34px 18px 40px; }
+  section { padding-top: 84px; }
+  .top { min-height: 84px; gap: 16px; }
+  .now { font-size: 19px; }
+  .slowed { display: block; max-width: 8.5em; }
+  canvas { height: 400px; }
+  .under { flex-direction: column; gap: 4px; }
+  table { font-size: 16px; }
+  td:nth-child(2) { width: 34%; } .r { padding-left: 8px; }
+  .bar { display: block; height: 9px; margin: 0 0 3px; }
+}

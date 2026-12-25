@@ -18,7 +18,8 @@ London is from Sydney. BTC jumps and the other coins follow a moment later: who 
 price? Every time and every dollar was recorded from the running system (`hftsim/race.py`).*
 
 **[Watch the races in your browser](https://ojasjo.github.io/HFT_system/)**: nothing to install, works on a
-phone. It plays real recorded races and lets you move the slow bot between five distances.
+phone. Scroll down and the slow bot moves further away at every stop, from the same building to a satellite
+link, with real recorded races at each one.
 
 **Highlights**
 * **Matching engine:** price-time order book of per-level FIFO queues, ~118k orders/s with a p99 of
@@ -175,9 +176,9 @@ The slider moves the slow bot for real, by changing the relay delay and the reta
 retail clients move with it. Races where BTC jumps again before the coins have followed are left out.
 In two-laptop mode it runs on laptop A, and the slow bot's times are only as good as the clock sync.
 
-The [online demo](https://ojasjo.github.io/HFT_system/) is this same page playing a recording
-(`dashboard/race/races.json`): 20 races in a row at each of five distances, in the order they happened.
-Nobody picked them: the slow bot earns more in some, and in two the PC stalled for a moment (the page
+The [online demo](https://ojasjo.github.io/HFT_system/) tells the same thing as a story (`story.html`)
+and plays recorded races (`races.json`) with the live page's own drawing code (`race.js`): 20 races in a
+row at each of five distances, in the order they happened. Nobody picked them: the slow bot earns more in some, and in two the PC stalled for a moment (the page
 says so when that happens). The only ones left out are those the live page leaves out too.
 
 To record new ones, start the system without a browser (opening one slows the bots down), then run the
@@ -186,7 +187,7 @@ recorder in a second terminal:
 .venv\Scripts\python run.py --no-browser
 .venv\Scripts\python -m hftsim.demo record        # about 17 minutes
 ```
-`python -m hftsim.demo build site` puts the page and the recording into a folder any web server can
+`python -m hftsim.demo build site` puts the story and the recording into a folder any web server can
 serve. On a push that changes the page, `.github/workflows/demo.yml` does that and publishes it.
 
 ### What each machine sees

@@ -1,11 +1,11 @@
-"""The race page without the system behind it: races recorded earlier, served as plain files.
+"""The online story: races recorded earlier, shown without the system behind them.
 
     python -m hftsim.demo record        # needs run.py running and no race page open; takes about 17 minutes
     python -m hftsim.demo build site    # the page plus the recording, ready for any static file server
 
 `record` puts the slow bot at each distance in turn and keeps every race the race server reports, in
-the order they happened, until there are enough. Nothing is picked by hand. `build` copies the live
-page's own files and tells the page (data-races on <html>) to read the recording instead of /stream.
+the order they happened, until there are enough. Nothing is picked by hand. `build` puts the story page
+and the recording in one folder; race.js, which draws the races, is the same file the live page uses.
 GitHub Pages serves the result (.github/workflows/demo.yml), so this file needs nothing installed.
 """
 import argparse
@@ -19,8 +19,9 @@ from hftsim import config
 
 WEB = config.ROOT / "dashboard" / "race"
 RECORDING = "races.json"
+PAGE = ["story.html", "story.css", "race.js", "story.js", RECORDING, "libre-franklin.woff2", "libre-franklin-license.txt"]
 LIVE = f"http://localhost:{config.RACE_PORT}"
-DISTANCES = [0, 35, 80, 125, 250]     # ms each way, the named places on the page's slider
+DISTANCES = [0, 35, 80, 125, 250]     # ms each way, the stops of the story, and the places on the live page's slider
 RACES = 20                            # per distance
 FLUSH_S = 6                           # by then every race from before the move has been reported
 
@@ -73,12 +74,9 @@ def record(path, count):
 
 # ---------------------------------------------------------------- build
 def build(site):
-    shutil.copytree(WEB, site, dirs_exist_ok=True)
-    page = (site / "index.html").read_text(encoding="utf-8")
-    demo = page.replace("<html ", f'<html data-races="{RECORDING}" ', 1)
-    if demo == page:
-        raise ValueError("index.html has no <html ...> tag to mark")
-    (site / "index.html").write_text(demo, encoding="utf-8", newline="\n")
+    site.mkdir(parents=True, exist_ok=True)
+    for name in PAGE:
+        shutil.copyfile(WEB / name, site / ("index.html" if name == "story.html" else name))
     print(f"built {site}")
 
 

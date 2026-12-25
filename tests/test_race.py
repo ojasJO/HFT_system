@@ -112,7 +112,7 @@ class ServerTests(unittest.TestCase):
 
     def test_pages_and_refusals(self):
         js = {"Content-Type": "application/json"}
-        self.assertEqual([self.ask(p) for p in ("/", "/race.js", "/race.css", "/barlow-400.woff2", "/../run.py")], [200] * 4 + [404])
+        self.assertEqual([self.ask(p) for p in ("/", "/race.js", "/live.js", "/race.css", "/barlow-400.woff2", "/../run.py")], [200] * 5 + [404])
         self.assertEqual(self.ask("/", Host="evil.example"), 403)                    # another website
         self.assertEqual(self.ask("/jump", b"{}"), 403)                              # a plain form post
         self.assertEqual(self.ask("/distance", b'{"ms": NaN}', **js), 400)

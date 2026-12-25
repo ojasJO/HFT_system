@@ -298,6 +298,7 @@ class Server:
 
 FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/race.css": ("race.css", "text/css; charset=utf-8"),
          "/race.js": ("race.js", "text/javascript; charset=utf-8"),
+         "/live.js": ("live.js", "text/javascript; charset=utf-8"),
          **{f"/barlow-{w}.woff2": (f"barlow-{w}.woff2", "font/woff2") for w in (400, 600, 700)}}
 
 

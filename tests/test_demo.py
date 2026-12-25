@@ -52,9 +52,9 @@ class RecordingTests(unittest.TestCase):
     def setUp(self):
         self.tape = json.loads((demo.WEB / demo.RECORDING).read_text(encoding="utf-8"))
 
-    def test_every_place_on_the_slider_has_its_own_races(self):
-        js = (demo.WEB / "race.js").read_text(encoding="utf-8")
-        places = [int(ms) for ms in re.findall(r"\[(\d+), \"", re.search(r"const PLACES = .*", js)[0])]
+    def test_every_stop_has_its_own_races(self):
+        js = (demo.WEB / "story.js").read_text(encoding="utf-8")
+        places = [int(ms) for ms in re.findall(r"^  \[(\d+), \"", js, re.M)]
         self.assertEqual(places, demo.DISTANCES)
         self.assertEqual([d["ms"] for d in self.tape["distances"]], places)
         for d in self.tape["distances"]:
@@ -78,14 +78,14 @@ class BuildTests(unittest.TestCase):
             site = Path(tmp) / "site"
             demo.build(site)
             html = (site / "index.html").read_text(encoding="utf-8")
-            css = (site / "race.css").read_text(encoding="utf-8")
-            files = re.findall(r'(?:src|data-races)="([^"]+)"|<link rel="stylesheet" href="([^"]+)"', html)
+            css = (site / "story.css").read_text(encoding="utf-8")
+            files = re.findall(r'src="([^"]+)"|<link rel="stylesheet" href="([^"]+)"', html)
             files = [a or b for a, b in files] + re.findall(r'url\(([^)]+)\)', css)
+            files += re.findall(r'fetch\("([^"]+)"', (site / "story.js").read_text(encoding="utf-8"))
             self.assertIn(demo.RECORDING, files)
             for f in files:
                 self.assertFalse(f.startswith("/"), f)              # Pages serves us from /HFT_system/, not /
                 self.assertTrue((site / f).is_file(), f)
-        self.assertNotIn("data-races", (demo.WEB / "index.html").read_text(encoding="utf-8"))   # the live page stays live
 
 
 if __name__ == "__main__":
